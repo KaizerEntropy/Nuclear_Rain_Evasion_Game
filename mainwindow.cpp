@@ -7,16 +7,19 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QUrl>
+#include <QSettings>
 
 MainWindow::MainWindow(QWidget *parent) :
     QMainWindow(parent),
     ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
+    loadSaveData();
     initializeAudio();
 
     setWindowTitle("Nuclear Raindrop Evasion - Raster Graphics");
     setFocusPolicy(Qt::StrongFocus);
+    ui->frame->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
     canvasWidth = ui->frame->width();
     canvasHeight = ui->frame->height();
@@ -129,138 +132,201 @@ void MainWindow::updateLayoutForWindowSize()
 }
 
 // ============================================================
-// LEVEL THEMES (Colors, Atmospheres, Audio)
+// SAVE DATA, DIFFICULTIES, MODES & 7 CHARACTERS
+// ============================================================
+
+void MainWindow::loadSaveData()
+{
+    QSettings settings("CG_Lab", "NuclearRaindropEvasion");
+    highScore = settings.value("highScore", 0).toInt();
+    selectedCharacterIndex = settings.value("selectedCharacter", 0).toInt();
+    for (int i = 0; i < 4; ++i)
+    {
+        const QString p = QString("slot%1/").arg(i);
+        saveSlots[i].occupied = settings.value(p + "occupied", false).toBool();
+        saveSlots[i].checkpointLevel = settings.value(p + "level", 1).toInt();
+        saveSlots[i].score = settings.value(p + "score", 0).toInt();
+        saveSlots[i].totalRunFrames = settings.value(p + "frames", 0).toInt();
+        saveSlots[i].characterIndex = settings.value(p + "char", 0).toInt();
+        saveSlots[i].difficulty = settings.value(p + "diff", 0).toInt();
+        saveSlots[i].mode = settings.value(p + "mode", 0).toInt();
+    }
+    const QVector<CharacterProfile> chars = characterProfiles();
+    if (selectedCharacterIndex < 0 || selectedCharacterIndex >= chars.size() ||
+        (currentMode != MODE_PEACEFUL && highScore < chars[selectedCharacterIndex].unlockScore))
+    {
+        selectedCharacterIndex = 0;
+    }
+}
+
+void MainWindow::saveCheckpoint(int level)
+{
+    if (currentMode == MODE_IRONMAN) return; // Ironman has no savepoints!
+    SaveSlot &s = saveSlots[activeSaveSlot];
+    s.occupied = true;
+    s.checkpointLevel = level;
+    s.score = score;
+    s.totalRunFrames = totalRunFrames;
+    s.characterIndex = selectedCharacterIndex;
+    s.difficulty = static_cast<int>(currentDifficulty);
+    s.mode = static_cast<int>(currentMode);
+
+    QSettings settings("CG_Lab", "NuclearRaindropEvasion");
+    const QString p = QString("slot%1/").arg(activeSaveSlot);
+    settings.setValue(p + "occupied", true);
+    settings.setValue(p + "level", s.checkpointLevel);
+    settings.setValue(p + "score", s.score);
+    settings.setValue(p + "frames", s.totalRunFrames);
+    settings.setValue(p + "char", s.characterIndex);
+    settings.setValue(p + "diff", s.difficulty);
+    settings.setValue(p + "mode", s.mode);
+}
+
+void MainWindow::clearSlot(int slot)
+{
+    if (slot < 0 || slot >= 4) return;
+    saveSlots[slot].occupied = false;
+    QSettings settings("CG_Lab", "NuclearRaindropEvasion");
+    settings.setValue(QString("slot%1/occupied").arg(slot), false);
+}
+
+void MainWindow::loadFromSlot(int slot)
+{
+    if (slot < 0 || slot >= 4) return;
+    activeSaveSlot = slot;
+    const SaveSlot saved = saveSlots[slot]; // Copy by value before startGame()!
+    if (!saved.occupied)
+    {
+        startGame();
+        return;
+    }
+    selectedCharacterIndex = saved.characterIndex;
+    currentDifficulty = static_cast<DifficultySetting>(std::clamp(saved.difficulty, 0, 6));
+    currentMode = static_cast<GameMode>(std::clamp(saved.mode, 0, 3));
+    startGame();
+    score = saved.score;
+    totalRunFrames = saved.totalRunFrames;
+    loadLevel(saved.checkpointLevel);
+}
+
+void MainWindow::saveHighScore()
+{
+    if (score > highScore)
+    {
+        highScore = score;
+        QSettings settings("CG_Lab", "NuclearRaindropEvasion");
+        settings.setValue("highScore", highScore);
+    }
+    QSettings settings("CG_Lab", "NuclearRaindropEvasion");
+    settings.setValue("selectedCharacter", selectedCharacterIndex);
+}
+
+QString MainWindow::difficultyName(DifficultySetting diff) const
+{
+    switch (diff)
+    {
+    case DIFF_TRINITY:        return "TRINITY";
+    case DIFF_SMILING_BUDDHA: return "SMILING BUDDHA";
+    case DIFF_LITTLE_BOY:     return "LITTLE BOY";
+    case DIFF_FAT_MAN:        return "FAT MAN";
+    case DIFF_SHAKTI:         return "SHAKTI";
+    case DIFF_CASTLE_BRAVO:   return "CASTLE BRAVO";
+    case DIFF_TSAR_BOMBA:     return "TSAR BOMBA";
+    }
+    return "TRINITY";
+}
+
+double MainWindow::difficultyMultiplier() const
+{
+    switch (currentDifficulty)
+    {
+    case DIFF_TRINITY:        return 0.50;
+    case DIFF_SMILING_BUDDHA: return 0.65;
+    case DIFF_LITTLE_BOY:     return 0.80;
+    case DIFF_FAT_MAN:        return 1.00;
+    case DIFF_SHAKTI:         return 1.20;
+    case DIFF_CASTLE_BRAVO:   return 1.45;
+    case DIFF_TSAR_BOMBA:     return 1.75;
+    }
+    return 0.80;
+}
+
+QString MainWindow::modeName(GameMode mode) const
+{
+    switch (mode)
+    {
+    case MODE_SURVIVAL: return "SURVIVAL (13 SECTORS)";
+    case MODE_IRONMAN:  return "IRONMAN (HARDCORE)";
+    case MODE_PEACEFUL: return "PEACEFUL (NO ENEMIES)";
+    case MODE_ENDLESS:  return "ENDLESS";
+    }
+    return "SURVIVAL";
+}
+
+QVector<MainWindow::CharacterProfile> MainWindow::characterProfiles() const
+{
+    return {
+        {"SCAVENGER",      "RECON UNIT",        0,     5, 5.0, 12.0, 0,  2.5, QColor(52, 85, 65),   QColor(135, 215, 85),  QColor(255, 200, 60)},
+        {"HAZMAT TROOPER", "CHEM SPECIALIST",   6500,  5, 5.5, 12.4, 4,  3.5, QColor(185, 145, 35), QColor(255, 225, 75),  QColor(0, 225, 255)},
+        {"BIO-RUNNER",     "SCOUT SPRINTER",    13000, 6, 6.1, 13.0, 6,  4.5, QColor(45, 130, 95),  QColor(110, 255, 160), QColor(255, 255, 120)},
+        {"RAD-JUGGERNAUT", "HEAVY TANK",        22000, 6, 5.7, 12.8, 8,  6.0, QColor(95, 105, 115), QColor(255, 140, 40),  QColor(255, 70, 70)},
+        {"CYBER-COMMANDO", "TACTICAL OPERATIVE",35000, 7, 6.5, 13.5, 10, 7.0, QColor(40, 80, 145),  QColor(80, 200, 255),  QColor(0, 255, 200)},
+        {"ION-VANGUARD",   "STORM BREAKER",     52000, 7, 7.0, 14.0, 12, 8.5, QColor(105, 45, 155), QColor(210, 110, 255), QColor(255, 230, 90)},
+        {"APEX STALKER",   "ELITE SURVIVOR",    75000, 8, 7.5, 14.6, 15, 10.0,QColor(145, 30, 45),  QColor(255, 70, 90),   QColor(255, 255, 255)}
+    };
+}
+
+// ============================================================
+// LEVEL THEMES (13 Distinct Themes + Endless Cycling)
 // ============================================================
 
 MainWindow::LevelTheme MainWindow::getLevelTheme(int level) const
 {
     LevelTheme th;
-    const int themeIndex = (level >= 1) ? ((level - 1) % 6) : 0;
-    const int tier = (level >= 1) ? (((level - 1) / 6) + 1) : 1;
+    const int themeIndex = (level >= 1) ? ((level - 1) % 13) : 0;
+    const int tier = (level >= 1) ? (((level - 1) / 13) + 1) : 1;
     const QString tierSuffix = (tier > 1) ? QString(" [TIER %1]").arg(tier) : QString();
 
-    switch (themeIndex)
-    {
-    case 0:
-        // THEME 0: TOXIC GREEN - WASTELAND OUTSKIRTS
-        th.name = QString("SECTOR %1: WASTELAND OUTSKIRTS").arg(level);
-        th.subtitle = "BIOHAZARD TOXIC ZONE" + tierSuffix;
-        th.skyTop = QColor(10, 20, 12);
-        th.skyBottom = QColor(26, 44, 28);
-        th.cloudShadow = QColor(20, 36, 24);
-        th.cloudBody = QColor(36, 62, 42);
-        th.cloudHighlight = QColor(58, 96, 64);
-        th.rainColor = QColor(57, 255, 20);      // Neon toxic green
-        th.rainCore = QColor(215, 255, 120);
-        th.terrainSurface = QColor(75, 145, 65);
-        th.terrainEarth = QColor(42, 48, 38);
-        th.terrainHighlight = QColor(135, 215, 85);
-        th.fluidColor = QColor(45, 175, 40);     // Green acid sludge
-        th.fluidSurface = QColor(160, 255, 80);
-        th.sceneryColor = QColor(20, 32, 24);
-        th.bgmFile = "ghostforest_map.ogg";
-        break;
+    struct ThemeDef {
+        const char *name; const char *sub;
+        QColor skyT, skyB, clS, clB, clH, rainC, rainCore, terS, terE, terH, flC, flS, scC;
+        const char *bgm;
+    };
 
-    case 1:
-        // THEME 1: SULFUR YELLOW - ACID REFINERY & DESERT
-        th.name = QString("SECTOR %1: SULFUR REFINERY").arg(level);
-        th.subtitle = "CORROSIVE ACID WASTES" + tierSuffix;
-        th.skyTop = QColor(28, 24, 10);
-        th.skyBottom = QColor(58, 46, 16);
-        th.cloudShadow = QColor(52, 42, 18);
-        th.cloudBody = QColor(88, 70, 28);
-        th.cloudHighlight = QColor(155, 125, 45);
-        th.rainColor = QColor(255, 215, 35);     // Caustic amber-yellow rain
-        th.rainCore = QColor(255, 250, 160);
-        th.terrainSurface = QColor(195, 145, 45);
-        th.terrainEarth = QColor(55, 42, 25);
-        th.terrainHighlight = QColor(255, 225, 75);
-        th.fluidColor = QColor(220, 135, 30);    // Boiling sulfur pool
-        th.fluidSurface = QColor(255, 195, 60);
-        th.sceneryColor = QColor(42, 34, 16);
-        th.bgmFile = "bgm_level2.wav";
-        break;
+    static const ThemeDef defs[13] = {
+        {"WASTELAND OUTSKIRTS", "TOXIC BIOHAZARD", QColor(10,20,12), QColor(26,44,28), QColor(20,36,24), QColor(36,62,42), QColor(58,96,64), QColor(57,255,20), QColor(215,255,120), QColor(75,145,65), QColor(42,48,38), QColor(135,215,85), QColor(45,175,40), QColor(160,255,80), QColor(20,32,24), "bgm_ncs1.wav"},
+        {"SULFUR REFINERY", "CORROSIVE ACID WASTES", QColor(28,24,10), QColor(58,46,16), QColor(52,42,18), QColor(88,70,28), QColor(155,125,45), QColor(255,215,35), QColor(255,250,160), QColor(195,145,45), QColor(55,42,25), QColor(255,225,75), QColor(220,135,30), QColor(255,195,60), QColor(42,34,16), "bgm_ncs2.wav"},
+        {"CHERENKOV SUB-LEVEL", "IONIZED COOLANT CORE", QColor(8,16,32), QColor(18,38,65), QColor(16,36,62), QColor(28,65,105), QColor(50,120,180), QColor(0,210,255), QColor(215,245,255), QColor(45,85,140), QColor(22,32,48), QColor(85,175,255), QColor(25,110,195), QColor(80,215,255), QColor(14,24,42), "bgm_ncs3.wav"},
+        {"REACTOR MELTDOWN", "CRITICAL CRIMSON DELUGE", QColor(32,10,10), QColor(65,18,18), QColor(55,18,18), QColor(95,28,28), QColor(170,35,45), QColor(255,50,50), QColor(255,180,180), QColor(145,40,55), QColor(48,20,25), QColor(255,85,95), QColor(195,45,35), QColor(255,115,75), QColor(42,14,16), "bgm_level4.wav"},
+        {"GROUND ZERO CITADEL", "PLASMA FALLOUT VORTEX", QColor(22,10,32), QColor(48,18,65), QColor(45,22,68), QColor(85,35,125), QColor(150,65,210), QColor(185,90,255), QColor(245,195,255), QColor(115,55,160), QColor(36,18,48), QColor(215,115,255), QColor(120,45,185), QColor(205,110,255), QColor(30,14,42), "bgm_level5.wav"},
+        {"RADIOLYTIC PYRE", "INCANDESCENT DESOLATION", QColor(36,18,8), QColor(72,34,15), QColor(64,30,14), QColor(110,48,20), QColor(190,85,30), QColor(255,133,27), QColor(255,228,160), QColor(184,93,25), QColor(56,28,15), QColor(255,163,82), QColor(211,84,0), QColor(255,159,67), QColor(48,22,12), "bgm_level6.wav"},
+        {"OBSIDIAN TRENCH", "DEEP ASH CANYON", QColor(14,14,18), QColor(32,32,40), QColor(28,28,34), QColor(52,52,62), QColor(85,85,100), QColor(190,200,220), QColor(255,255,255), QColor(80,82,95), QColor(30,30,36), QColor(145,150,170), QColor(70,75,90), QColor(160,170,195), QColor(20,20,26), "bgm_level2.wav"},
+        {"COBALT FALLOUT", "HIGH-ALTITUDE RAD STORM", QColor(8,22,28), QColor(16,48,58), QColor(18,42,50), QColor(32,76,88), QColor(60,135,150), QColor(0,255,200), QColor(200,255,245), QColor(40,125,130), QColor(20,42,46), QColor(90,225,215), QColor(20,145,140), QColor(95,255,230), QColor(14,32,38), "bgm_level3.wav"},
+        {"ASH WASTES", "SCORCHED CINDER PLAINS", QColor(28,22,20), QColor(56,42,38), QColor(46,36,34), QColor(80,62,58), QColor(130,98,90), QColor(255,165,120), QColor(255,235,210), QColor(135,95,85), QColor(48,34,32), QColor(215,155,135), QColor(165,75,55), QColor(245,145,110), QColor(36,26,24), "bgm_level4.wav"},
+        {"PLASMA STORMFRONT", "MAGNETIC ION SURGE", QColor(16,8,34), QColor(36,16,74), QColor(34,18,68), QColor(68,32,125), QColor(135,65,220), QColor(255,75,215), QColor(255,200,245), QColor(135,45,145), QColor(40,16,48), QColor(245,105,235), QColor(165,35,155), QColor(255,120,235), QColor(28,12,42), "bgm_level5.wav"},
+        {"BIO-DOME RUINS", "MUTATED SPORE CANOPY", QColor(10,26,18), QColor(22,58,38), QColor(20,48,34), QColor(38,86,58), QColor(72,145,95), QColor(130,255,70), QColor(235,255,180), QColor(65,155,85), QColor(28,48,34), QColor(145,240,120), QColor(50,170,85), QColor(150,255,145), QColor(18,38,26), "ghostforest_map.ogg"},
+        {"URANIUM CORE", "SUPERCRITICAL CHAMBER", QColor(20,26,8), QColor(42,54,14), QColor(38,48,14), QColor(72,92,24), QColor(130,165,40), QColor(210,255,25), QColor(250,255,190), QColor(145,175,35), QColor(46,52,20), QColor(225,255,85), QColor(155,195,25), QColor(235,255,110), QColor(32,38,14), "bgm_level6.wav"},
+        {"TSAR EPICENTER", "FINAL APOCALYPSE ZERO", QColor(38,6,12), QColor(78,12,24), QColor(65,12,22), QColor(120,20,38), QColor(210,40,65), QColor(255,40,85), QColor(255,210,225), QColor(175,35,60), QColor(52,14,22), QColor(255,95,125), QColor(220,25,55), QColor(255,120,145), QColor(46,10,18), "bgm_level4.wav"}
+    };
 
-    case 2:
-        // THEME 2: CHERENKOV BLUE - IONIZED NUCLEAR SUB-LEVEL
-        th.name = QString("SECTOR %1: CHERENKOV SUB-LEVEL").arg(level);
-        th.subtitle = "IONIZED HIGH-VOLTAGE CORE" + tierSuffix;
-        th.skyTop = QColor(8, 16, 32);
-        th.skyBottom = QColor(18, 38, 65);
-        th.cloudShadow = QColor(16, 36, 62);
-        th.cloudBody = QColor(28, 65, 105);
-        th.cloudHighlight = QColor(50, 120, 180);
-        th.rainColor = QColor(0, 210, 255);      // Luminous Cherenkov blue rain
-        th.rainCore = QColor(215, 245, 255);
-        th.terrainSurface = QColor(45, 85, 140);
-        th.terrainEarth = QColor(22, 32, 48);
-        th.terrainHighlight = QColor(85, 175, 255);
-        th.fluidColor = QColor(25, 110, 195);    // Heavy water coolant
-        th.fluidSurface = QColor(80, 215, 255);
-        th.sceneryColor = QColor(14, 24, 42);
-        th.bgmFile = "bgm_level3.wav";
-        break;
-
-    case 3:
-        // THEME 3: CRIMSON RED - REACTOR CORE MELTDOWN
-        th.name = QString("SECTOR %1: REACTOR MELTDOWN").arg(level);
-        th.subtitle = "CRITICAL CRIMSON DELUGE" + tierSuffix;
-        th.skyTop = QColor(32, 10, 10);
-        th.skyBottom = QColor(65, 18, 18);
-        th.cloudShadow = QColor(55, 18, 18);
-        th.cloudBody = QColor(95, 28, 28);
-        th.cloudHighlight = QColor(170, 35, 45);
-        th.rainColor = QColor(255, 50, 50);      // Searing blood-red radioactive rain
-        th.rainCore = QColor(255, 180, 180);
-        th.terrainSurface = QColor(145, 40, 55);
-        th.terrainEarth = QColor(48, 20, 25);
-        th.terrainHighlight = QColor(255, 85, 95);
-        th.fluidColor = QColor(195, 45, 35);     // Molten radioactive slag
-        th.fluidSurface = QColor(255, 115, 75);
-        th.sceneryColor = QColor(42, 14, 16);
-        th.bgmFile = "bgm_level4.wav";
-        break;
-
-    case 4:
-        // THEME 4: VIOLET - APOCALYPSE GROUND ZERO
-        th.name = QString("SECTOR %1: GROUND ZERO CITADEL").arg(level);
-        th.subtitle = "PLASMA FALLOUT VORTEX" + tierSuffix;
-        th.skyTop = QColor(22, 10, 32);
-        th.skyBottom = QColor(48, 18, 65);
-        th.cloudShadow = QColor(45, 22, 68);
-        th.cloudBody = QColor(85, 35, 125);
-        th.cloudHighlight = QColor(150, 65, 210);
-        th.rainColor = QColor(185, 90, 255);     // Ionized plasma purple rain
-        th.rainCore = QColor(245, 195, 255);
-        th.terrainSurface = QColor(115, 55, 160);
-        th.terrainEarth = QColor(36, 18, 48);
-        th.terrainHighlight = QColor(215, 115, 255);
-        th.fluidColor = QColor(120, 45, 185);    // Void plasma sink
-        th.fluidSurface = QColor(205, 110, 255);
-        th.sceneryColor = QColor(30, 14, 42);
-        th.bgmFile = "bgm_level3.wav";
-        break;
-
-    default: // case 5
-        // THEME 5: TOXIC ORANGE - RADIOLYTIC DESOLATION
-        th.name = QString("SECTOR %1: RADIOLYTIC PYRE").arg(level);
-        th.subtitle = "INCANDESCENT FALLOUT DESOLATION" + tierSuffix;
-        th.skyTop = QColor(36, 18, 8);
-        th.skyBottom = QColor(72, 34, 15);
-        th.cloudShadow = QColor(64, 30, 14);
-        th.cloudBody = QColor(110, 48, 20);
-        th.cloudHighlight = QColor(190, 85, 30);
-        th.rainColor = QColor(255, 133, 27);     // Blazing fluorescent orange rain
-        th.rainCore = QColor(255, 228, 160);
-        th.terrainSurface = QColor(184, 93, 25);
-        th.terrainEarth = QColor(56, 28, 15);
-        th.terrainHighlight = QColor(255, 163, 82);
-        th.fluidColor = QColor(211, 84, 0);     // Chemical fire runoff
-        th.fluidSurface = QColor(255, 159, 67);
-        th.sceneryColor = QColor(48, 22, 12);
-        th.bgmFile = "bgm_level2.wav";
-        break;
-    }
+    const ThemeDef &d = defs[themeIndex];
+    th.name = QString("SECTOR %1: %2").arg(level).arg(d.name);
+    th.subtitle = QString(d.sub) + tierSuffix;
+    th.skyTop = d.skyT;
+    th.skyBottom = d.skyB;
+    th.cloudShadow = d.clS;
+    th.cloudBody = d.clB;
+    th.cloudHighlight = d.clH;
+    th.rainColor = d.rainC;
+    th.rainCore = d.rainCore;
+    th.terrainSurface = d.terS;
+    th.terrainEarth = d.terE;
+    th.terrainHighlight = d.terH;
+    th.fluidColor = d.flC;
+    th.fluidSurface = d.flS;
+    th.sceneryColor = d.scC;
+    static const char *ncsTracks[3] = {"bgm_ncs1.wav", "bgm_ncs2.wav", "bgm_ncs3.wav"};
+    th.bgmFile = ncsTracks[themeIndex % 3];
     return th;
 }
 
@@ -386,8 +452,35 @@ void MainWindow::startGame()
     pauseGame = false;
     score = 0;
     survivalFrames = 0;
+    levelFrames = 0;
+    totalRunFrames = 0;
+    newHighScoreNotified = false;
+    newHighScoreBannerFrames = 0;
     currentLevel = 1;
-    levelBannerFrames = 0;
+    endlessActive = (currentMode == MODE_ENDLESS);
+    levelBannerFrames = 110;
+
+    // Apply selected character attributes
+    const QVector<CharacterProfile> chars = characterProfiles();
+    const CharacterProfile &ch = chars[std::clamp(selectedCharacterIndex, 0, static_cast<int>(chars.size()) - 1)];
+    player.maxHealth = ch.initialHealth;
+    player.health = ch.initialHealth;
+    player.normalSpeed = ch.speed;
+    player.currentSpeed = ch.speed;
+    player.jumpPower = ch.jumpPower;
+    player.shieldFrames = ch.initialShieldSec * FPS;
+    player.maxToxicPoolFrames = qRound(ch.toxicPoolSec * FPS);
+    player.toxicPoolFrames = player.maxToxicPoolFrames;
+    player.umbrellaTier = 0;
+    player.umbrellaFrames = 0;
+    player.speedBoostFrames = 0;
+    player.jumpBoostFrames = 0;
+    player.magnetFrames = 0;
+    player.slowRainFrames = 0;
+    player.doubleScoreFrames = 0;
+    player.lanternFrames = 0;
+    robot.active = false;
+    robot.activeFrames = 0;
 
     loadLevel(1);
 
@@ -398,11 +491,19 @@ void MainWindow::startGame()
 
 void MainWindow::restartGame()
 {
-    startGame();
+    if (currentMode != MODE_IRONMAN && saveSlots[activeSaveSlot].occupied)
+        loadFromSlot(activeSaveSlot);
+    else
+        startGame();
 }
 
 void MainWindow::endGame()
 {
+    saveHighScore();
+    if (currentMode == MODE_IRONMAN)
+        clearSlot(activeSaveSlot);
+    else
+        saveCheckpoint(saveSlots[activeSaveSlot].occupied ? saveSlots[activeSaveSlot].checkpointLevel : 1);
     gameState = GAME_OVER;
     gameTimer->stop();
     setGameplayMusicActive(false);
@@ -424,8 +525,15 @@ void MainWindow::loadLevel(int level)
 {
     currentLevel = level;
     difficultyLevel = level;
-    worldWidth = 3600;
-    worldHeight = 1150;
+    levelFrames = 0;
+    worldWidth = 6200;
+    worldHeight = 1800;
+    revealedSnakeIndices.clear();
+    consumedShelterIndices.clear();
+    brokenPlatformIndices.clear();
+    generateLevelTerrain(level);
+    if (currentMode != MODE_IRONMAN && (level % 2 == 1))
+        saveCheckpoint(level);
 
     moveLeft = false;
     moveRight = false;
@@ -456,6 +564,12 @@ void MainWindow::loadLevel(int level)
 
     // Switch background music for this sector theme
     playBGMForLevel(currentLevel);
+
+    // Grant character's initial shield at the start of EVERY level!
+    const QVector<CharacterProfile> chars = characterProfiles();
+    const CharacterProfile &ch = chars[std::clamp(selectedCharacterIndex, 0, static_cast<int>(chars.size()) - 1)];
+    if (ch.initialShieldSec > 0)
+        player.shieldFrames = std::max(player.shieldFrames, ch.initialShieldSec * FPS);
 
     // Player spawn: Bottom-Left corner of the sector
     player.x = 80;
@@ -554,8 +668,8 @@ void MainWindow::loadLevel(int level)
 
 QRect MainWindow::shelterExitRect() const
 {
-    // The Fallout Shelter Vault Hatch is located on the top-right shelter deck
-    return QRect(3340, 155, 84, 85);
+    // The Fallout Shelter Vault Hatch is located on the top-right shelter deck of the 6200px world
+    return QRect(worldWidth - 260, 155, 84, 85);
 }
 
 void MainWindow::completeLevel()
@@ -563,11 +677,26 @@ void MainWindow::completeLevel()
     playEffect(checkpointPlayer);
     playEffect(airlockPlayer);
 
-    score += 2500 * currentLevel;
-    player.health = std::min(MAX_HEALTH, player.health + 2); // Shelter rest heals
-    levelBannerFrames = 130;
+    score += qRound(2500 * currentLevel * difficultyMultiplier());
+    saveHighScore();
 
-    loadLevel(currentLevel + 1);
+    if (currentMode != MODE_IRONMAN)
+        player.health = std::min(player.maxHealth, player.health + 2); // Shelter rest heals (disabled in Ironman)
+
+    // 13-level campaign completion check
+    if (currentLevel >= 13 && !endlessActive && currentMode != MODE_ENDLESS)
+    {
+        gameState = VICTORY_SCREEN;
+        gameTimer->stop();
+        setGameplayMusicActive(false);
+        renderScene();
+        return;
+    }
+
+    gameState = LEVEL_CLEARED;
+    gameTimer->stop();
+    setGameplayMusicActive(false);
+    renderScene();
 }
 
 void MainWindow::checkLevelExit()
@@ -595,13 +724,27 @@ void MainWindow::gameLoop()
 void MainWindow::updateGame()
 {
     survivalFrames++;
+    levelFrames++;
+    totalRunFrames++;
 
     if (levelBannerFrames > 0)
         levelBannerFrames--;
+    if (newHighScoreBannerFrames > 0)
+        newHighScoreBannerFrames--;
 
     // Survival score reward
     if (survivalFrames % 20 == 0)
         score += player.doubleScoreFrames > 0 ? 3 : 1;
+
+    if (score > highScore)
+    {
+        saveHighScore();
+        if (!newHighScoreNotified)
+        {
+            newHighScoreNotified = true;
+            newHighScoreBannerFrames = 150;
+        }
+    }
 
     previousPlayerY = player.y;
     updatePlayer();
@@ -627,27 +770,32 @@ void MainWindow::updateGame()
     updatePowerTimers();
     updateDifficulty();
 
-    // Acid rain spawn interval - scales unbounded with sector level
+    // Acid rain spawn interval - gentler across all levels
     rainSpawnCounter++;
-    int baseInterval = 54;
-    if (currentLevel == 1) baseInterval = 54;
-    else if (currentLevel == 2) baseInterval = 42;
-    else if (currentLevel == 3) baseInterval = 32;
-    else if (currentLevel == 4) baseInterval = 24;
-    else if (currentLevel == 5) baseInterval = 18;
-    else baseInterval = std::max(7, 18 - (currentLevel - 5) * 2);
+    int baseInterval = 70;
+    if (currentLevel == 1) baseInterval = 70;
+    else if (currentLevel == 2) baseInterval = 56;
+    else if (currentLevel == 3) baseInterval = 44;
+    else if (currentLevel == 4) baseInterval = 34;
+    else if (currentLevel == 5) baseInterval = 26;
+    else baseInterval = std::max(12, 26 - (currentLevel - 5) * 2);
 
-    if (player.slowRainFrames > 0) baseInterval += 14;
-    if (rainSpawnCounter >= baseInterval)
+    if (currentMode == MODE_PEACEFUL)
     {
-        spawnRaindrop();
-        // Multi-drop storm barrages at higher levels
-        if (currentLevel >= 3 && randomInt(0, 99) < std::min(80, 25 + (currentLevel - 3) * 15))
+        raindrops.clear();
+    }
+    else
+    {
+        if (player.slowRainFrames > 0) baseInterval += 16;
+        if (rainSpawnCounter >= baseInterval)
+        {
             spawnRaindrop();
-        if (currentLevel >= 6 && randomInt(0, 99) < std::min(70, 20 + (currentLevel - 6) * 15))
-            spawnRaindrop();
+            // Multi-drop storm barrages only in Level 5+
+            if (currentLevel >= 5 && randomInt(0, 99) < std::min(65, 20 + (currentLevel - 5) * 12))
+                spawnRaindrop();
 
-        rainSpawnCounter = 0;
+            rainSpawnCounter = 0;
+        }
     }
 
     collectibleSpawnCounter++;
@@ -729,9 +877,43 @@ void MainWindow::updatePlayer()
         const double ladderBottomY = activeLadder->y + activeLadder->height - player.height;
 
         if (moveUp)
-            player.y = std::max(ladderTopY, player.y - player.currentSpeed);
+        {
+            // Check if another ladder continues directly above!
+            if (player.y <= ladderTopY + 2)
+            {
+                const TerrainFeature *upperLadder = nullptr;
+                for (const TerrainFeature &other : ladderFeatures)
+                {
+                    if (other.type == LADDER && &other != activeLadder &&
+                        std::abs((other.x + other.width / 2.0) - (activeLadder->x + activeLadder->width / 2.0)) < 28 &&
+                        other.y + other.height >= activeLadder->y - 14 && other.y < activeLadder->y)
+                    {
+                        upperLadder = &other;
+                        break;
+                    }
+                }
+                if (upperLadder)
+                    player.y = std::max(upperLadder->y - player.height + 2.0, player.y - player.currentSpeed);
+                else
+                    player.y = ladderTopY;
+            }
+            else
+            {
+                player.y = std::max(ladderTopY, player.y - player.currentSpeed);
+            }
+        }
         else if (moveDown)
             player.y = std::min(ladderBottomY, player.y + player.currentSpeed);
+
+        if (jumpQueued || jumpBufferFrames > 0)
+        {
+            // Allow jumping immediately from any position on a ladder (including the top!)
+            player.velocityY = -player.jumpPower;
+            player.grounded = false;
+            jumpQueued = false;
+            jumpBufferFrames = 0;
+            return;
+        }
 
         player.velocityX = 0.0;
         player.velocityY = 0.0;
@@ -746,8 +928,9 @@ void MainWindow::updatePlayer()
     const bool wasSwimming = player.swimming;
     const double oldBottom = player.y + player.height;
 
-    // Coyote time & Jump Buffer
-    if (player.grounded) coyoteFrames = 8;
+    // Coyote time & Jump Buffer (also allow jumping immediately from any ladder!)
+    if (player.grounded || isLadderAt(player.x + player.width / 2.0, player.y + player.height - 2))
+        coyoteFrames = 8;
     else if (coyoteFrames > 0) --coyoteFrames;
 
     if (jumpQueued) jumpBufferFrames = 8;
@@ -760,7 +943,7 @@ void MainWindow::updatePlayer()
 
     if (jumpBufferFrames > 0 && (player.grounded || coyoteFrames > 0 || player.swimming))
     {
-        player.velocityY = player.swimming ? -7.5 : (player.jumpBoostFrames > 0 ? -13.2 : -11.6);
+        player.velocityY = player.swimming ? -7.5 : (player.jumpBoostFrames > 0 ? -(player.jumpPower + 1.8) : -player.jumpPower);
         player.grounded = false;
         player.swimming = false;
         coyoteFrames = 0;
@@ -781,11 +964,12 @@ void MainWindow::updatePlayer()
     player.y += player.velocityY;
     player.grounded = false;
 
-    // Platforms landing logic (allows dropping through when holding Down / S)
+    // Platforms landing logic (allows dropping through when holding Down / S, and breaks only the cracked middle section)
     const QVector<TerrainFeature> features = terrainLayout();
-    for (const TerrainFeature &t : features)
+    for (int idx = 0; idx < features.size(); ++idx)
     {
-        if (t.type != PLATFORM) continue;
+        const TerrainFeature &t = features[idx];
+        if (t.type != PLATFORM && t.type != CRACKED_PLATFORM) continue;
         const bool horizontal = player.x + player.width > t.x && player.x < t.x + t.width;
         const double newBottom = player.y + player.height;
         if (horizontal && player.velocityY >= 0 && oldBottom <= t.y + 4 && newBottom >= t.y)
@@ -794,6 +978,22 @@ void MainWindow::updatePlayer()
             {
                 // Drop down through elevated platform!
                 continue;
+            }
+            if (t.type == CRACKED_PLATFORM)
+            {
+                const int mx = t.x + t.width / 2;
+                const bool inCrack = (cx >= mx - 28 && cx <= mx + 28);
+                if (inCrack)
+                {
+                    if (!brokenPlatformIndices.contains(idx))
+                    {
+                        brokenPlatformIndices.append(idx);
+                        playEffect(crackPlayer);
+                    }
+                    player.grounded = false;
+                    player.velocityY = 2.5;
+                    continue;
+                }
             }
             player.y = t.y - player.height;
             player.velocityY = 0;
@@ -833,6 +1033,33 @@ void MainWindow::updatePlayer()
     }
     if (!wasSwimming && player.swimming)
         playEffect(splashPlayer);
+
+    // Toxic pool countdown: drains while submerged, regenerates when out of pool
+    if (player.swimming)
+    {
+        if (player.toxicPoolFrames > 0)
+            player.toxicPoolFrames--;
+        if (player.toxicPoolFrames <= 0)
+        {
+            if (player.shieldFrames <= 0)
+            {
+                player.health--;
+                playEffect(acidPlayer);
+                flashFrames = 15;
+                if (player.health <= 0)
+                {
+                    endGame();
+                    return;
+                }
+            }
+            player.toxicPoolFrames = std::max(45, player.maxToxicPoolFrames / 2);
+        }
+    }
+    else
+    {
+        if (player.toxicPoolFrames < player.maxToxicPoolFrames)
+            player.toxicPoolFrames = std::min(player.maxToxicPoolFrames, player.toxicPoolFrames + 2);
+    }
 
     // Falling below bottom
     if (player.fallingIntoPit && player.y > worldHeight + 10)
@@ -1025,8 +1252,97 @@ void MainWindow::updateTerrainHazards()
     const QRect p = playerRect();
     const QVector<TerrainFeature> features = terrainLayout();
 
-    for (const TerrainFeature &t : features)
+    for (int idx = 0; idx < features.size(); ++idx)
     {
+        const TerrainFeature &t = features[idx];
+        if (t.type == SPRING)
+        {
+            QRect springBox(t.x, t.y - 4, t.width, t.height + 6);
+            if (p.intersects(springBox) && player.velocityY >= -2.0)
+            {
+                // Forced super-jump on spring!
+                player.velocityY = -(player.jumpPower * 1.55);
+                player.grounded = false;
+                playEffect(springPlayer);
+                return;
+            }
+            continue;
+        }
+        if (t.type == TEMP_SHELTER)
+        {
+            QRect sBox(t.x, t.y, t.width, t.height);
+            if (p.intersects(sBox))
+            {
+                player.health = std::min(player.maxHealth, player.health + 3);
+                player.shieldFrames = std::max(player.shieldFrames, 720);
+                if (!consumedShelterIndices.contains(idx))
+                {
+                    consumedShelterIndices.append(idx);
+                    robot.active = true;
+                    robot.kind = static_cast<AllyKind>(randomInt(0, 2));
+                    robot.activeFrames = std::max(480, qRound(1800.0 / difficultyMultiplier()));
+                    robot.x = player.x - 30;
+                    robot.y = player.y - 35;
+                    playEffect(airlockPlayer);
+                }
+                player.hazardCooldownFrames = 60;
+                return;
+            }
+            continue;
+        }
+        if (t.type == ILLUSION_SHELTER && !consumedShelterIndices.contains(idx))
+        {
+            QRect sBox(t.x, t.y, t.width, t.height);
+            if (p.intersects(sBox))
+            {
+                // Illusion shelter is actually a Snake trap!
+                consumedShelterIndices.append(idx);
+                player.y = std::min(static_cast<double>(groundSurfaceY(player.x) - player.height), player.y + 150.0);
+                player.velocityY = 0;
+                if (player.shieldFrames > 0)
+                    player.shieldFrames = std::max(0, player.shieldFrames - 120);
+                else
+                {
+                    player.health--;
+                    playEffect(hurtPlayer);
+                    player.invulnerableFrames = 90;
+                    flashFrames = 18;
+                }
+                player.hazardCooldownFrames = 90;
+                if (player.health <= 0) endGame();
+                return;
+            }
+            continue;
+        }
+        if (t.type == SNAKE)
+        {
+            // Only the snake's head/mouth at the top triggers the trap & damage!
+            QRect snakeHeadBox(t.x + 2, t.y - 12, t.width - 4, 24);
+            if (p.intersects(snakeHeadBox))
+            {
+                if (!revealedSnakeIndices.contains(idx))
+                    revealedSnakeIndices.append(idx);
+                if (player.shieldFrames > 0)
+                {
+                    // Rad Shield (and Large Dome's shield) protects from snakes; normal umbrellas only block rain!
+                    player.hazardCooldownFrames = 60;
+                    return;
+                }
+                // Snake trap: automatically slides player down to lower level & -1 heart!
+                player.y = t.y + t.height - player.height;
+                player.velocityY = 0;
+                player.grounded = true;
+                player.health--;
+                playEffect(snakePlayer);
+                playEffect(hurtPlayer);
+                player.invulnerableFrames = 90;
+                flashFrames = 18;
+                player.hazardCooldownFrames = 90;
+                if (player.health <= 0) endGame();
+                return;
+            }
+            continue;
+        }
         if (t.type != SPIKES) continue;
         QRect hazard(t.x, t.y, t.width, t.height);
         if (p.intersects(hazard))
@@ -1036,6 +1352,7 @@ void MainWindow::updateTerrainHazards()
             else
             {
                 player.health--;
+                playEffect(snakePlayer);
                 playEffect(hurtPlayer);
                 player.invulnerableFrames = 100;
                 flashFrames = 15;
@@ -1078,14 +1395,33 @@ void MainWindow::updateLightning()
             const bool electrifiedWater = player.swimming && isWaterAt(px);
             const bool treeConducts = nearTree(px) && std::abs(px - lightningX) < 180;
 
-            // SURE DEATH / INSTANT DEATH as requested!
+            // THUNDER STRIKE RESOLUTION:
+            // 1. Active Umbrella or Rad Shield absorbs the strike (finishes shield/umbrella)
+            // 2. Unprotected strike deals min(5, player.health) damage
             if (inStrikeColumn || electrifiedWater || treeConducts)
             {
-                player.health = 0; // Immediate fatal strike regardless of hearts
-                playEffect(hurtPlayer);
-                flashFrames = 30;
-                endGame();
-                return;
+                if (player.shieldFrames > 0 || player.umbrellaFrames > 0)
+                {
+                    player.shieldFrames = 0;
+                    player.umbrellaFrames = 0;
+                    player.umbrellaTier = 0;
+                    player.invulnerableFrames = 90;
+                    flashFrames = 20;
+                    playEffect(hurtPlayer);
+                }
+                else
+                {
+                    const int dmg = std::min(5, player.health);
+                    player.health -= dmg;
+                    playEffect(hurtPlayer);
+                    player.invulnerableFrames = 90;
+                    flashFrames = 30;
+                    if (player.health <= 0)
+                    {
+                        endGame();
+                        return;
+                    }
+                }
             }
         }
         return;
@@ -1154,18 +1490,7 @@ void MainWindow::updateRaindrops()
         drop.y += drop.speed;
         drop.x += std::sin((drop.y + drop.x) * 0.02) * 0.16;
 
-        for (const TerrainFeature &t : features)
-        {
-            if (t.type == PLATFORM && drop.x >= t.x && drop.x <= t.x + t.width &&
-                drop.y >= t.y && drop.y <= t.y + 6)
-            {
-                drop.active = false;
-                if (acidSplashes.size() < 40)
-                    acidSplashes.append(AcidSplash{qRound(drop.x), qRound(drop.y), 5, th.rainColor});
-                break;
-            }
-        }
-
+        // Raindrops pass through hanging platforms and fall all the way to the ground!
         if (drop.active && drop.y >= groundSurfaceY(drop.x))
         {
             drop.active = false;
@@ -1271,8 +1596,8 @@ void MainWindow::spawnRaindrop()
     drop.length = randomInt(12, 17);
     drop.radius = randomInt(2, 3);
 
-    double baseSpeedMin = (currentLevel == 1) ? 2.0 : std::min(7.5, 2.5 + (currentLevel - 1) * 0.45);
-    double baseSpeedMax = (currentLevel == 1) ? 2.8 : std::min(11.0, 3.6 + (currentLevel - 1) * 0.65);
+    double baseSpeedMin = (currentLevel == 1) ? 1.6 : std::min(5.5, 2.0 + (currentLevel - 1) * 0.32);
+    double baseSpeedMax = (currentLevel == 1) ? 2.3 : std::min(8.0, 2.9 + (currentLevel - 1) * 0.45);
     drop.speed = randomDouble(baseSpeedMin, baseSpeedMax);
 
     if (player.slowRainFrames > 0) drop.speed *= 0.58;
@@ -1323,18 +1648,18 @@ void MainWindow::spawnCollectible()
     item.active = true;
 
     int roll = randomInt(0, 99);
-    if (roll < 14) item.type = STAR;
-    else if (roll < 24) item.type = APPLE;
-    else if (roll < 36) item.type = UMBRELLA;
-    else if (roll < 46) item.type = BIG_UMBRELLA;
-    else if (roll < 54) item.type = LARGE_UMBRELLA;
-    else if (roll < 66) item.type = HEALTH_POWER;
-    else if (roll < 74) item.type = SPEED_BOOST;
-    else if (roll < 82) item.type = SHIELD_POWER;
-    else if (roll < 88) item.type = JUMP_BOOST;
-    else if (roll < 93) item.type = MAGNET_POWER;
-    else if (roll < 96) item.type = ROBOT_PET;
-    else if (roll < 98) item.type = SLOW_RAIN;
+    if (roll < 10) item.type = STAR;
+    else if (roll < 18) item.type = APPLE;
+    else if (roll < 34) item.type = UMBRELLA;
+    else if (roll < 48) item.type = BIG_UMBRELLA;
+    else if (roll < 60) item.type = LARGE_UMBRELLA;
+    else if (roll < 70) item.type = HEALTH_POWER;
+    else if (roll < 76) item.type = SPEED_BOOST;
+    else if (roll < 88) item.type = SHIELD_POWER;
+    else if (roll < 92) item.type = JUMP_BOOST;
+    else if (roll < 95) item.type = MAGNET_POWER;
+    else if (roll < 97) item.type = ROBOT_PET;
+    else if (roll < 99) item.type = LANTERN_POWER;
     else item.type = DOUBLE_SCORE;
 
     collectibles.append(item);
@@ -1402,6 +1727,7 @@ void MainWindow::drawCollectibles()
 
 void MainWindow::spawnEnemy()
 {
+    if (currentMode == MODE_PEACEFUL) return;
     Enemy e;
     const double minX = std::max(260.0, player.x + 220.0);
     const double maxX = std::min(static_cast<double>(worldWidth - 80), cameraOffsetX + canvasWidth + 450.0);
@@ -1417,7 +1743,9 @@ void MainWindow::spawnEnemy()
     }
     if (!placed) return;
 
-    const double speedMult = (currentLevel == 1) ? 0.75 : std::min(2.5, 0.9 + (currentLevel - 1) * 0.20);
+    const double diff = difficultyMultiplier();
+    const double speedMult = ((currentLevel == 1) ? 0.75 : std::min(2.6, 0.9 + (currentLevel - 1) * 0.18)) * diff;
+    e.hp = 1;
     if (currentLevel == 1)
     {
         e.kind = ROAMING_ENEMY;
@@ -1426,30 +1754,53 @@ void MainWindow::spawnEnemy()
     }
     else if (currentLevel == 2)
     {
-        const int kind = randomInt(0, 1);
-        e.kind = (kind == 0) ? ROAMING_ENEMY : BOUNCING_ENEMY;
+        const int kind = randomInt(0, 2);
+        e.kind = (kind == 0) ? ROAMING_ENEMY : (kind == 1 ? BOUNCING_ENEMY : SPITTER_ENEMY);
         e.vx = (randomInt(0, 1) ? speedMult : -speedMult);
         e.y = groundSurfaceY(e.x) - e.height;
     }
     else
     {
-        const int kind = randomInt(0, 2);
-        e.kind = (kind == 0) ? ROAMING_ENEMY : (kind == 1 ? BOUNCING_ENEMY : FLYING_ENEMY);
+        const int kind = randomInt(0, 5);
+        e.kind = static_cast<EnemyKind>(kind);
+        if (e.kind == BRUTE_ENEMY) { e.hp = 2; e.width = 44; e.height = 52; }
         e.vx = (randomInt(0, 1) ? speedMult : -speedMult);
-        e.y = (e.kind == FLYING_ENEMY)
-                  ? groundSurfaceY(e.x) - randomInt(180, 520)
+        e.y = (e.kind == FLYING_ENEMY || e.kind == WISP_ENEMY)
+                  ? groundSurfaceY(e.x) - randomInt(220, 680)
                   : groundSurfaceY(e.x) - e.height;
     }
 
     e.phase = randomInt(0, 359);
+    // 50% chance for ground-type enemies to spawn on an elevated platform!
+    if (e.kind != FLYING_ENEMY && e.kind != WISP_ENEMY && randomInt(0, 99) < 50)
+    {
+        QVector<TerrainFeature> plats;
+        for (const TerrainFeature &tf : cachedTerrain)
+        {
+            if (tf.type == PLATFORM && tf.width >= 160 && tf.x >= minX - 100 && tf.x <= maxX)
+                plats.append(tf);
+        }
+        if (!plats.isEmpty())
+        {
+            const TerrainFeature &pf = plats[randomInt(0, plats.size() - 1)];
+            e.x = pf.x + pf.width / 2.0 - e.width / 2.0;
+            e.y = pf.y - e.height;
+        }
+    }
     enemies.append(e);
 }
 
 void MainWindow::updateEnemies()
 {
+    if (currentMode == MODE_PEACEFUL)
+    {
+        enemies.clear();
+        return;
+    }
     enemySpawnCounter++;
-    const int maxEnemies = (currentLevel == 1) ? 2 : std::min(14, 3 + currentLevel);
-    const int spawnInterval = (currentLevel == 1) ? 360 : std::max(120, 280 - (currentLevel - 2) * 25);
+    const double diff = difficultyMultiplier();
+    const int maxEnemies = (currentLevel == 1) ? qRound(2 * diff + 1) : std::min(18, qRound((3 + currentLevel) * diff));
+    const int spawnInterval = (currentLevel == 1) ? 360 : std::max(90, qRound((280 - (currentLevel - 2) * 20) / diff));
     if (enemySpawnCounter >= spawnInterval && enemies.size() < maxEnemies)
     {
         spawnEnemy();
@@ -1461,7 +1812,23 @@ void MainWindow::updateEnemies()
         if (!e.active) continue;
         e.phase = (e.phase + 5) % 360;
 
-        if (e.kind == FLYING_ENEMY)
+        // Lantern repulsion: pushes enemies away from the player!
+        if (player.lanternFrames > 0)
+        {
+            const double ex = e.x + e.width / 2.0;
+            const double ey = e.y + e.height / 2.0;
+            const double px = player.x + player.width / 2.0;
+            const double py = player.y + player.height / 2.0;
+            const double dist = std::hypot(ex - px, ey - py);
+            if (dist < 260.0 && dist > 1.0)
+            {
+                const double push = 3.5;
+                e.x += ((ex - px) / dist) * push;
+                e.vx = (ex >= px) ? std::abs(e.vx) : -std::abs(e.vx);
+            }
+        }
+
+        if (e.kind == FLYING_ENEMY || e.kind == WISP_ENEMY)
         {
             e.x += e.vx;
             e.y += std::sin(e.phase * M_PI / 180.0) * 1.5;
@@ -1469,37 +1836,55 @@ void MainWindow::updateEnemies()
         }
         else
         {
-            const double nextX = e.x + e.vx;
-            const double supportX = nextX + e.width / 2.0;
-            if (!isSolidGroundAt(supportX) || std::abs(groundSurfaceY(supportX) - groundSurfaceY(e.x + e.width / 2.0)) > 26)
+            // Check if enemy is on an elevated platform
+            const TerrainFeature *hostPlat = nullptr;
+            for (const TerrainFeature &tf : cachedTerrain)
             {
-                e.vx = -e.vx;
+                if (tf.type == PLATFORM &&
+                    e.x + e.width > tf.x + 2 && e.x < tf.x + tf.width - 2 &&
+                    e.y + e.height <= tf.y + 14 && e.y + e.height >= tf.y - 60)
+                {
+                    hostPlat = &tf;
+                    break;
+                }
+            }
+
+            const double nextX = e.x + e.vx;
+            if (hostPlat)
+            {
+                if (nextX < hostPlat->x + 4 || nextX + e.width > hostPlat->x + hostPlat->width - 4)
+                    e.vx = -e.vx;
+                else
+                    e.x = nextX;
             }
             else
             {
-                e.x = nextX;
+                const double supportX = nextX + e.width / 2.0;
+                if (!isSolidGroundAt(supportX) || std::abs(groundSurfaceY(supportX) - groundSurfaceY(e.x + e.width / 2.0)) > 26)
+                    e.vx = -e.vx;
+                else
+                    e.x = nextX;
             }
 
-            if (e.kind == BOUNCING_ENEMY && e.y + e.height >= groundSurfaceY(e.x + e.width / 2.0) - 1 && e.vy >= 0)
+            const int floor = hostPlat ? (hostPlat->y - e.height) : (groundSurfaceY(e.x + e.width / 2.0) - e.height);
+            if (e.kind == BOUNCING_ENEMY && e.y >= floor - 1 && e.vy >= 0)
             {
                 e.vy = -7.4;
             }
             e.vy = std::min(8.0, e.vy + 0.38);
             e.y += e.vy;
-            const int floor = groundSurfaceY(e.x + e.width / 2.0) - e.height;
-            if (e.y >= floor && isSolidGroundAt(e.x + e.width / 2.0))
+            if (e.y > floor)
             {
                 e.y = floor;
                 e.vy = 0;
             }
         }
-    }
-
     for (int i = enemies.size() - 1; i >= 0; --i)
         if (!enemies[i].active || enemies[i].x < cameraOffsetX - 220)
             enemies.removeAt(i);
 }
 
+}
 void MainWindow::drawEnemies()
 {
     for (const Enemy &e : enemies)
@@ -1704,6 +2089,7 @@ void MainWindow::checkCollisions()
             else
             {
                 player.health--;
+                playEffect(snakePlayer);
                 playEffect(hurtPlayer);
                 player.invulnerableFrames = 90;
                 player.velocityY = -6.0;
@@ -1739,19 +2125,20 @@ void MainWindow::applyCollectible(Collectible &item)
 
     case UMBRELLA:
         player.umbrellaTier = std::max(player.umbrellaTier, 1);
-        player.umbrellaFrames = std::max(player.umbrellaFrames, 840); // 14s
+        player.umbrellaFrames = std::max(player.umbrellaFrames, 1200); // 20s
         score += 60;
         break;
 
     case BIG_UMBRELLA:
         player.umbrellaTier = std::max(player.umbrellaTier, 2);
-        player.umbrellaFrames = std::max(player.umbrellaFrames, 1200); // 20s
+        player.umbrellaFrames = std::max(player.umbrellaFrames, 1800); // 30s
         score += 90;
         break;
 
     case LARGE_UMBRELLA:
         player.umbrellaTier = 3;
-        player.umbrellaFrames = 1680; // 28s
+        player.umbrellaFrames = 2400; // 40s
+        player.shieldFrames = std::max(player.shieldFrames, 2400); // Doubles as full Rad Shield!
         score += 140;
         break;
 
@@ -1762,9 +2149,10 @@ void MainWindow::applyCollectible(Collectible &item)
         break;
 
     case ROBOT_PET:
-        // Activate Friendly Robot Companion Drone for 30s!
+        // Activate Friendly Robot Companion Drone (shorter on higher difficulties)
         robot.active = true;
-        robot.activeFrames = 1800; // 30 seconds
+        robot.kind = ALLY_CYBER_DRONE;
+        robot.activeFrames = std::max(480, qRound(1800.0 / difficultyMultiplier()));
         robot.x = player.x - 30;
         robot.y = player.y - 35;
         robot.shootCooldown = 15;
@@ -1772,12 +2160,34 @@ void MainWindow::applyCollectible(Collectible &item)
         score += 200;
         break;
 
+    case MEDIC_PET:
+        robot.active = true;
+        robot.kind = ALLY_MEDIC_BOT;
+        robot.activeFrames = std::max(480, qRound(1800.0 / difficultyMultiplier()));
+        robot.x = player.x - 30;
+        robot.y = player.y - 35;
+        robot.shootCooldown = 180;
+        playEffect(lifeUpPlayer);
+        score += 200;
+        break;
+
+    case AEGIS_PET:
+        robot.active = true;
+        robot.kind = ALLY_AEGIS_DRONE;
+        robot.activeFrames = std::max(480, qRound(1800.0 / difficultyMultiplier()));
+        robot.x = player.x - 30;
+        robot.y = player.y - 35;
+        playEffect(lifeUpPlayer);
+        score += 200;
+        break;
+
     case SPEED_BOOST: player.speedBoostFrames = 360; score += 75; break;
-    case SHIELD_POWER: player.shieldFrames = 420; score += 100; break;
+    case SHIELD_POWER: player.shieldFrames = 720; score += 100; break;
     case JUMP_BOOST: player.jumpBoostFrames = 480; score += 75; break;
     case MAGNET_POWER: player.magnetFrames = 480; score += 75; break;
     case SLOW_RAIN: player.slowRainFrames = 420; score += 100; break;
     case DOUBLE_SCORE: player.doubleScoreFrames = 480; score += 75; break;
+    case LANTERN_POWER: player.lanternFrames = 600; score += 120; playEffect(powerupPlayer); break;
     }
 }
 
@@ -1804,6 +2214,7 @@ void MainWindow::updatePowerTimers()
     if (player.magnetFrames > 0) player.magnetFrames--;
     if (player.slowRainFrames > 0) player.slowRainFrames--;
     if (player.doubleScoreFrames > 0) player.doubleScoreFrames--;
+    if (player.lanternFrames > 0) player.lanternFrames--;
 }
 
 // ============================================================
@@ -1818,28 +2229,103 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
     {
     case Qt::Key_Left:
     case Qt::Key_A:
-        moveLeft = true;
+        if (gameState == START_SCREEN)
+        {
+            const int n = characterProfiles().size();
+            selectedCharacterIndex = (selectedCharacterIndex - 1 + n) % n;
+            renderScene();
+        }
+        else
+            moveLeft = true;
         break;
 
     case Qt::Key_Right:
     case Qt::Key_D:
-        moveRight = true;
+        if (gameState == START_SCREEN)
+        {
+            const int n = characterProfiles().size();
+            selectedCharacterIndex = (selectedCharacterIndex + 1) % n;
+            renderScene();
+        }
+        else
+            moveRight = true;
+        break;
+
+    case Qt::Key_M:
+        if (gameState == START_SCREEN)
+        {
+            currentMode = static_cast<GameMode>((static_cast<int>(currentMode) + 1) % 4);
+            renderScene();
+        }
         break;
 
     case Qt::Key_Return:
     case Qt::Key_Enter:
-        if (gameState == START_SCREEN) startGame();
+        if (gameState == START_SCREEN)
+        {
+            const auto chars = characterProfiles();
+            if (highScore >= chars[selectedCharacterIndex].unlockScore)
+                startGame();
+        }
+        else if (gameState == LEVEL_CLEARED)
+        {
+            gameState = PLAYING;
+            levelBannerFrames = 110;
+            loadLevel(currentLevel + 1);
+            setGameplayMusicActive(true);
+            gameTimer->start();
+            renderScene();
+        }
+        else if (gameState == VICTORY_SCREEN)
+        {
+            endlessActive = true;
+            gameState = PLAYING;
+            loadLevel(1);
+            gameTimer->start();
+            renderScene();
+        }
         else if (gameState == GAME_OVER) restartGame();
         break;
 
     case Qt::Key_Space:
-        if (gameState == START_SCREEN) startGame();
-        else if (gameState == PLAYING) { jumpQueued = true; jumpBufferFrames = 8; }
+        if (gameState == START_SCREEN)
+        {
+            const auto chars = characterProfiles();
+            if (currentMode == MODE_PEACEFUL || highScore >= chars[selectedCharacterIndex].unlockScore)
+                startGame();
+        }
+        else if (gameState == LEVEL_CLEARED)
+        {
+            gameState = PLAYING;
+            levelBannerFrames = 110;
+            loadLevel(currentLevel + 1);
+            setGameplayMusicActive(true);
+            gameTimer->start();
+            renderScene();
+        }
+        else if (gameState == VICTORY_SCREEN)
+        {
+            endlessActive = true;
+            gameState = PLAYING;
+            loadLevel(1);
+            gameTimer->start();
+            renderScene();
+        }
+        else if (gameState == PLAYING)
+        {
+            jumpQueued = true;
+            jumpBufferFrames = 8;
+        }
         break;
 
     case Qt::Key_Up:
     case Qt::Key_W:
-        if (gameState == START_SCREEN) startGame();
+        if (gameState == START_SCREEN)
+        {
+            // Up arrow INCREASES difficulty (Trinity -> ... -> Tsar Bomba)
+            currentDifficulty = static_cast<DifficultySetting>((static_cast<int>(currentDifficulty) + 1) % 7);
+            renderScene();
+        }
         else if (gameState == PLAYING)
         {
             if (isLadderAt(player.x + player.width / 2.0, player.y + player.height / 2.0) ||
@@ -1849,19 +2335,35 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
         }
         break;
 
-    case Qt::Key_Down:
     case Qt::Key_S:
-        moveDown = true;
-        if (gameState == PLAYING && player.grounded)
+        if (gameState == PLAYING && currentMode != MODE_IRONMAN)
         {
-            const double cx = player.x + player.width / 2.0;
-            const double cy = player.y + player.height / 2.0;
-            if (!isLadderAt(cx, cy))
+            saveCheckpoint(saveSlots[activeSaveSlot].occupied ? saveSlots[activeSaveSlot].checkpointLevel : 1);
+            saveHighScore();
+        }
+        break;
+
+    case Qt::Key_Down:
+        if (gameState == START_SCREEN)
+        {
+            // Down arrow DECREASES difficulty
+            currentDifficulty = static_cast<DifficultySetting>((static_cast<int>(currentDifficulty) + 6) % 7);
+            renderScene();
+        }
+        else
+        {
+            moveDown = true;
+            if (gameState == PLAYING && player.grounded)
             {
-                // Disengage platform surface to immediately initiate drop-down
-                player.y += 2.0;
-                player.velocityY = 1.0;
-                player.grounded = false;
+                const double cx = player.x + player.width / 2.0;
+                const double cy = player.y + player.height / 2.0;
+                if (!isLadderAt(cx, cy))
+                {
+                    // Disengage platform surface to immediately initiate drop-down
+                    player.y += 2.0;
+                    player.velocityY = 1.0;
+                    player.grounded = false;
+                }
             }
         }
         break;
@@ -1885,13 +2387,14 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
         }
         break;
 
-    case Qt::Key_Escape:
-        if (isFullScreen())
+    case Qt::Key_Backspace:
+        if (gameState == PLAYING || gameState == LEVEL_CLEARED)
         {
-            toggleFullScreen();
-        }
-        else if (gameState == PLAYING)
-        {
+            if (currentMode == MODE_IRONMAN)
+                clearSlot(activeSaveSlot);
+            else
+                saveCheckpoint(saveSlots[activeSaveSlot].occupied ? saveSlots[activeSaveSlot].checkpointLevel : 1);
+            saveHighScore();
             gameTimer->stop();
             setGameplayMusicActive(false);
             gameState = START_SCREEN;
@@ -1899,6 +2402,26 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
             ui->restartButton->show();
             ui->exitButton->show();
             renderScene();
+        }
+        else if (gameState == VICTORY_SCREEN)
+        {
+            gameState = START_SCREEN;
+            ui->startButton->show();
+            ui->restartButton->show();
+            ui->exitButton->show();
+            renderScene();
+        }
+        break;
+
+    case Qt::Key_Escape:
+        if (showHelpOverlay)
+        {
+            showHelpOverlay = false;
+            renderScene();
+        }
+        else if (isFullScreen())
+        {
+            toggleFullScreen();
         }
         break;
 
@@ -1927,6 +2450,194 @@ void MainWindow::keyReleaseEvent(QKeyEvent *event)
         return;
     }
     event->accept();
+}
+
+void MainWindow::mousePressEvent(QMouseEvent *event)
+{
+    if (!ui || !ui->frame)
+    {
+        QMainWindow::mousePressEvent(event);
+        return;
+    }
+
+    const QPoint pos = ui->frame->mapFrom(this, event->pos());
+
+    if (gameState == START_SCREEN)
+    {
+        if (showHelpOverlay)
+        {
+            showHelpOverlay = false;
+            renderScene();
+            event->accept();
+            return;
+        }
+        if (menuHelpRect.contains(pos))
+        {
+            showHelpOverlay = true;
+            renderScene();
+            event->accept();
+            return;
+        }
+        if (menuForgetRect.contains(pos))
+        {
+            highScore = 0;
+            selectedCharacterIndex = 0;
+            QSettings settings("CG_Lab", "NuclearRaindropEvasion");
+            settings.setValue("highScore", 0);
+            settings.setValue("selectedCharacter", 0);
+            renderScene();
+            event->accept();
+            return;
+        }
+        if (openDropdown != 0)
+        {
+            for (int i = 0; i < dropdownItemRects.size(); ++i)
+            {
+                if (dropdownItemRects[i].contains(pos))
+                {
+                    if (openDropdown == 1) selectedCharacterIndex = i;
+                    else if (openDropdown == 2) currentDifficulty = static_cast<DifficultySetting>(i);
+                    else if (openDropdown == 3) currentMode = static_cast<GameMode>(i);
+                    openDropdown = 0;
+                    renderScene();
+                    event->accept();
+                    return;
+                }
+            }
+            openDropdown = 0;
+            renderScene();
+            event->accept();
+            return;
+        }
+
+        for (int i = 0; i < 4; ++i)
+        {
+            if (menuSlotRects[i].contains(pos))
+            {
+                loadFromSlot(i);
+                event->accept();
+                return;
+            }
+        }
+
+        const int n = characterProfiles().size();
+        if (menuCharDropRect.contains(pos))
+        {
+            openDropdown = 1;
+            renderScene();
+        }
+        else if (menuCharPrevRect.contains(pos))
+        {
+            selectedCharacterIndex = (selectedCharacterIndex - 1 + n) % n;
+            renderScene();
+        }
+        else if (menuCharNextRect.contains(pos))
+        {
+            selectedCharacterIndex = (selectedCharacterIndex + 1) % n;
+            renderScene();
+        }
+        else if (menuDiffDropRect.contains(pos))
+        {
+            openDropdown = 2;
+            renderScene();
+        }
+        else if (menuDiffPrevRect.contains(pos))
+        {
+            currentDifficulty = static_cast<DifficultySetting>((static_cast<int>(currentDifficulty) + 6) % 7);
+            renderScene();
+        }
+        else if (menuDiffNextRect.contains(pos))
+        {
+            currentDifficulty = static_cast<DifficultySetting>((static_cast<int>(currentDifficulty) + 1) % 7);
+            renderScene();
+        }
+        else if (menuModeRect.contains(pos))
+        {
+            openDropdown = 3;
+            renderScene();
+        }
+        else if (menuDeployRect.contains(pos))
+        {
+            const auto chars = characterProfiles();
+            if (currentMode == MODE_PEACEFUL || highScore >= chars[selectedCharacterIndex].unlockScore)
+                startGame();
+        }
+        event->accept();
+        return;
+    }
+    else if (gameState == LEVEL_CLEARED)
+    {
+        if (levelCharPrevRect.contains(pos))
+        {
+            const auto chars = characterProfiles();
+            for (int step = 1; step <= chars.size(); ++step)
+            {
+                int cand = (selectedCharacterIndex - step + chars.size()) % chars.size();
+                if (currentMode == MODE_PEACEFUL || highScore >= chars[cand].unlockScore)
+                {
+                    selectedCharacterIndex = cand;
+                    player.maxHealth = chars[cand].initialHealth;
+                    player.health = std::min(player.health, player.maxHealth);
+                    player.normalSpeed = chars[cand].speed;
+                    player.jumpPower = chars[cand].jumpPower;
+                    break;
+                }
+            }
+            renderScene();
+            event->accept();
+            return;
+        }
+        else if (levelCharNextRect.contains(pos))
+        {
+            const auto chars = characterProfiles();
+            for (int step = 1; step <= chars.size(); ++step)
+            {
+                int cand = (selectedCharacterIndex + step) % chars.size();
+                if (currentMode == MODE_PEACEFUL || highScore >= chars[cand].unlockScore)
+                {
+                    selectedCharacterIndex = cand;
+                    player.maxHealth = chars[cand].initialHealth;
+                    player.health = std::min(player.health, player.maxHealth);
+                    player.normalSpeed = chars[cand].speed;
+                    player.jumpPower = chars[cand].jumpPower;
+                    break;
+                }
+            }
+            renderScene();
+            event->accept();
+            return;
+        }
+        gameState = PLAYING;
+        levelBannerFrames = 110;
+        loadLevel(currentLevel + 1);
+        gameTimer->start();
+        renderScene();
+        event->accept();
+        return;
+    }
+    else if (gameState == VICTORY_SCREEN)
+    {
+        if (victoryEndlessRect.contains(pos))
+        {
+            endlessActive = true;
+            gameState = PLAYING;
+            loadLevel(1);
+            gameTimer->start();
+            renderScene();
+        }
+        else if (victoryMenuRect.contains(pos))
+        {
+            gameState = START_SCREEN;
+            ui->startButton->show();
+            ui->restartButton->show();
+            ui->exitButton->show();
+            renderScene();
+        }
+        event->accept();
+        return;
+    }
+
+    QMainWindow::mousePressEvent(event);
 }
 
 // ============================================================
@@ -2494,7 +3205,11 @@ void MainWindow::renderScene()
             drawText((canvasWidth - textWidth("PRESS P", 2)) / 2, canvasHeight / 2 + 15, "PRESS P", 2, QColor(200, 240, 210));
         }
 
-        if (gameState == GAME_OVER)
+        if (gameState == LEVEL_CLEARED)
+            drawLevelClearedScreen();
+        else if (gameState == VICTORY_SCREEN)
+            drawVictoryScreen();
+        else if (gameState == GAME_OVER)
             drawGameOverScreen();
     }
 
@@ -2588,102 +3303,147 @@ bool MainWindow::isSolidGroundAt(double worldX) const
 }
 
 // ============================================================
-// NON-LINEAR JAGGED MULTI-PATH SECTOR LAYOUT
+// IRREGULAR / RANDOMIZED MULTI-PATH SECTOR LAYOUT (6200x1800)
 // ============================================================
+
+void MainWindow::generateLevelTerrain(int level)
+{
+    cachedTerrain.clear();
+    const int gy = groundY();
+    QRandomGenerator rng(static_cast<quint32>(level * 7919 + 104729));
+
+    // Fallout Shelter Vault Bunker (Top-Right):
+    cachedTerrain.append(TerrainFeature{worldWidth - 380, 240, 340, 18, PLATFORM}); // Shelter Deck
+    cachedTerrain.append(TerrainFeature{worldWidth - 120, 240, 24, gy - 240, LADDER}); // East Express Ladder
+
+    // Fixed vertical tiers spaced 110px apart (comfortably within 138px jump height of basic Scavenger)
+    // Deterministic per level so platform locations are identical every time you play!
+    const int tierStep = 110;
+    const int numTiers = (gy - 220) / tierStep; // ~13 fixed vertical levels
+    for (int tIdx = 1; tIdx <= numTiers; ++tIdx)
+    {
+        const int y = gy - tIdx * tierStep;
+        int x = 90 + ((tIdx * 73 + level * 41) % 120);
+        while (x < worldWidth - 460)
+        {
+            const int w = 180 + static_cast<int>(rng.bounded(110)); // 180..289px wide
+            const bool isCracked = (tIdx >= 2 && rng.bounded(100) < 15);
+            cachedTerrain.append(TerrainFeature{x, y, w, 14, isCracked ? CRACKED_PLATFORM : PLATFORM});
+
+            // Occasional Spring on platform
+            if (!isCracked && rng.bounded(100) < 12)
+                cachedTerrain.append(TerrainFeature{x + 28, y - 12, 32, 12, SPRING});
+
+            // Platform spikes on wider platforms in Level 2+
+            if (level >= 2 && w >= 220 && rng.bounded(100) < std::min(35, 10 + level * 3))
+            {
+                const int spX = x + w / 2 - 20;
+                cachedTerrain.append(TerrainFeature{spX, y - 16, 40, 16, SPIKES});
+            }
+
+            // Ladders (frequent, snapping to nearest platform below or ground)
+            if (rng.bounded(100) < 38)
+            {
+                const int lx = x + 24 + static_cast<int>(rng.bounded(std::max(10, w - 68)));
+                int targetBottomY = groundSurfaceY(lx + 12);
+                for (const TerrainFeature &other : cachedTerrain)
+                {
+                    if (other.type == PLATFORM && other.y > y + 40 &&
+                        (lx + 12) >= other.x && (lx + 12) <= other.x + other.width)
+                    {
+                        targetBottomY = std::min(targetBottomY, other.y);
+                    }
+                }
+                cachedTerrain.append(TerrainFeature{lx, y, 24, std::max(40, targetBottomY - y), LADDER});
+            }
+            // Snakes (much rarer than ladders: ~8% chance, takes you down 1-3 tiers & -1 heart)
+            else if (tIdx >= 2 && rng.bounded(100) < 8)
+            {
+                const int sx = x + w - 44;
+                int targetBottomY = groundSurfaceY(sx + 12);
+                for (const TerrainFeature &other : cachedTerrain)
+                {
+                    if (other.type == PLATFORM && other.y > y + 80 &&
+                        (sx + 12) >= other.x && (sx + 12) <= other.x + other.width)
+                    {
+                        targetBottomY = std::min(targetBottomY, other.y);
+                    }
+                }
+                cachedTerrain.append(TerrainFeature{sx, y, 24, std::max(80, targetBottomY - y), SNAKE});
+            }
+
+            // Airy horizontal spacing (200..310px) so platforms add flavor without cramming
+            x += w + 200 + static_cast<int>(rng.bounded(110));
+        }
+    }
+
+    // Guaranteed stepping platforms near the Shelter Deck so upper paths always reach the exit
+    cachedTerrain.append(TerrainFeature{worldWidth - 680, 360, 220, 14, PLATFORM});
+    cachedTerrain.append(TerrainFeature{worldWidth - 490, 290, 140, 14, PLATFORM});
+
+    // Temporary Shelters (ground + platforms) & Illusion Shelters (ground + platforms)
+    for (int i = 0; i < 2; ++i)
+    {
+        const int sx = 1400 + i * 2200 + static_cast<int>(rng.bounded(300));
+        const int sy = groundSurfaceY(sx + 25) - 54;
+        cachedTerrain.append(TerrainFeature{sx, sy, 50, 54, TEMP_SHELTER});
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+        const int ix = 2100 + i * 2100 + static_cast<int>(rng.bounded(300));
+        const int iy = groundSurfaceY(ix + 25) - 54;
+        cachedTerrain.append(TerrainFeature{ix, iy, 50, 54, ILLUSION_SHELTER});
+    }
+    // Also place 3 real shelters and 2 illusion shelters on elevated platforms
+    int platShelters = 0;
+    for (int i = 0; i < cachedTerrain.size(); i += 3)
+    {
+        const TerrainFeature &pf = cachedTerrain[i];
+        if (pf.type == PLATFORM && pf.width >= 190 && pf.x > 600 && pf.x < worldWidth - 700)
+        {
+            if (platShelters % 2 == 0)
+                cachedTerrain.append(TerrainFeature{pf.x + pf.width / 2 - 25, pf.y - 54, 50, 54, TEMP_SHELTER});
+            else
+                cachedTerrain.append(TerrainFeature{pf.x + pf.width / 2 - 25, pf.y - 54, 50, 54, ILLUSION_SHELTER});
+            platShelters++;
+            if (platShelters >= 5) break;
+        }
+    }
+
+    // Ground-level hazards scaling with level (NEVER buried under rolling hills!)
+    const int numPools = std::min(6, 1 + level / 2);
+    for (int i = 0; i < numPools; ++i)
+    {
+        const int px = 700 + i * ((worldWidth - 1200) / std::max(1, numPools)) + static_cast<int>(rng.bounded(160));
+        const int pw = 160 + static_cast<int>(rng.bounded(110));
+        cachedTerrain.append(TerrainFeature{px, waterSurfaceY(), pw, worldHeight - waterSurfaceY(), WATER});
+    }
+
+    if (level >= 2)
+    {
+        const int numSpikes = std::min(6, 1 + level / 2);
+        for (int i = 0; i < numSpikes; ++i)
+        {
+            const int sx = 520 + i * 900 + static_cast<int>(rng.bounded(180));
+            const int sy = groundSurfaceY(sx + 22) - 16; // Exact surface height!
+            cachedTerrain.append(TerrainFeature{sx, sy, 45, 16, SPIKES});
+        }
+    }
+
+    if (level >= 3)
+    {
+        const int numPits = std::min(3, (level - 1) / 2);
+        for (int i = 0; i < numPits; ++i)
+        {
+            const int pitX = 1100 + i * 1600 + static_cast<int>(rng.bounded(180));
+            cachedTerrain.append(TerrainFeature{pitX, gy, 65, worldHeight - gy, PIT});
+        }
+    }
+}
 
 QVector<MainWindow::TerrainFeature> MainWindow::terrainLayout() const
 {
-    const int gy = groundY();
-    QVector<TerrainFeature> t;
-
-    // --- WEST TOWER & SCAFFOLDING (Ascends left side from Ground to Top-Left Craneway) ---
-    t.append(TerrainFeature{80,  880, 320, 14, PLATFORM});
-    t.append(TerrainFeature{240, 880,  24, 190, LADDER}); // Ground -> Tier 1
-
-    t.append(TerrainFeature{120, 660, 300, 14, PLATFORM});
-    t.append(TerrainFeature{160, 660,  24, 220, LADDER}); // Tier 1 -> Tier 2
-
-    t.append(TerrainFeature{80,  440, 340, 14, PLATFORM});
-    t.append(TerrainFeature{360, 440,  24, 220, LADDER}); // Tier 2 -> Tier 3
-
-    t.append(TerrainFeature{60,  190, 440, 16, PLATFORM}); // High West Craneway (Top-Left!)
-    t.append(TerrainFeature{180, 190,  24, 250, LADDER}); // Tier 3 -> High Craneway
-
-    // --- CONTINUOUS HIGH SKYWAY GANTRIES (Spans East-West across the entire upper sector: y=170..200) ---
-    t.append(TerrainFeature{540,  190, 300, 16, PLATFORM});
-    t.append(TerrainFeature{880,  190, 320, 16, PLATFORM});
-    t.append(TerrainFeature{1240, 180, 360, 16, PLATFORM}); // Central Sky Hub
-    t.append(TerrainFeature{1640, 180, 320, 16, PLATFORM});
-    t.append(TerrainFeature{2000, 180, 320, 16, PLATFORM});
-    t.append(TerrainFeature{2360, 170, 320, 16, PLATFORM});
-    t.append(TerrainFeature{2720, 170, 320, 16, PLATFORM}); // East Sky Bridge
-
-    // Fallout Shelter Vault Bunker (Top-Right):
-    t.append(TerrainFeature{3080, 130, 480, 22, PLATFORM}); // Bunker Roof
-    t.append(TerrainFeature{3240, 130,  24, 110, LADDER});   // Roof -> Shelter Deck
-    t.append(TerrainFeature{3180, 240, 380, 18, PLATFORM}); // Shelter Deck (Entrance Level)
-
-    // --- VERTICAL CROSSOVER SHAFTS (Connecting High Skyway with Mid-Level Catwalks) ---
-    t.append(TerrainFeature{800,  190, 24, 430, LADDER}); // High Skyway -> Walkway M2 (y=620)
-    t.append(TerrainFeature{1440, 180, 24, 380, LADDER}); // Central Sky Hub -> Mid Hub (y=560)
-    t.append(TerrainFeature{2240, 180, 24, 340, LADDER}); // East Skyway -> Walkway M6 (y=520)
-    t.append(TerrainFeature{2960, 170, 24, 310, LADDER}); // East Sky Bridge -> Walkway M8 (y=480)
-
-    // --- MID-LEVEL JAGGED CATWALK LABYRINTH (Varied heights: y=480..740) ---
-    t.append(TerrainFeature{460,  740, 260, 14, PLATFORM}); // Walkway M1
-    t.append(TerrainFeature{520,  740,  24, 330, LADDER});   // M1 -> Ground connection
-
-    t.append(TerrainFeature{760,  620, 260, 14, PLATFORM}); // Walkway M2
-    t.append(TerrainFeature{740,  620,  24, 120, LADDER});   // M1 -> M2 Crossover
-
-    t.append(TerrainFeature{1060, 520, 280, 14, PLATFORM}); // Walkway M3
-    t.append(TerrainFeature{1040, 520,  24, 100, LADDER});   // M2 -> M3 Crossover
-
-    t.append(TerrainFeature{1380, 560, 360, 14, PLATFORM}); // Walkway M4 (Central Mid Hub)
-    t.append(TerrainFeature{1780, 640, 260, 14, PLATFORM}); // Walkway M5 (Jagged step down)
-
-    t.append(TerrainFeature{2080, 520, 280, 14, PLATFORM}); // Walkway M6 (Jagged step up)
-    t.append(TerrainFeature{2060, 520,  24, 120, LADDER});   // M5 -> M6 Crossover
-
-    t.append(TerrainFeature{2400, 600, 260, 14, PLATFORM}); // Walkway M7
-    t.append(TerrainFeature{2700, 480, 280, 14, PLATFORM}); // Walkway M8 (Jagged step up)
-    t.append(TerrainFeature{2680, 480,  24, 120, LADDER});   // M7 -> M8 Crossover
-
-    // --- EAST INDUSTRIAL SILO & GROUND EXPRESS ASCENT ---
-    // Ground Express Ladder: allows direct climb from ground all the way to Shelter Deck
-    t.append(TerrainFeature{3480, 240, 24, 830, LADDER});
-
-    t.append(TerrainFeature{3140, 840, 340, 14, PLATFORM}); // Silo Lower Deck
-    t.append(TerrainFeature{3260, 840,  24, 230, LADDER});   // Ground -> Silo Lower Deck
-
-    t.append(TerrainFeature{3160, 560, 320, 14, PLATFORM}); // Silo Mid Deck
-    t.append(TerrainFeature{3360, 560,  24, 280, LADDER});   // Silo Lower -> Silo Mid Deck
-    t.append(TerrainFeature{3200, 240,  24, 320, LADDER});   // Silo Mid -> Shelter Deck
-
-    // --- GROUND LEVEL HAZARDS (Varied by Sector) ---
-    if (currentLevel == 1)
-    {
-        // Sector 1: Generous introductory ground with 1 small pool bridged by an overpass
-        t.append(TerrainFeature{1280, 990, 240, 14, PLATFORM}); // Bridge
-        t.append(TerrainFeature{1320, waterSurfaceY(), 160, worldHeight - waterSurfaceY(), WATER});
-    }
-    else if (currentLevel == 2)
-    {
-        // Sector 2: 2 chemical sludge vats and spike debris
-        t.append(TerrainFeature{900,  waterSurfaceY(), 210, worldHeight - waterSurfaceY(), WATER});
-        t.append(TerrainFeature{2100, waterSurfaceY(), 230, worldHeight - waterSurfaceY(), WATER});
-        t.append(TerrainFeature{1720, gy - 16, 45, 16, SPIKES});
-    }
-    else
-    {
-        // Sector 3+: Multiple toxic pools, radioactive fissures, and spikes
-        t.append(TerrainFeature{880,  waterSurfaceY(), 240, worldHeight - waterSurfaceY(), WATER});
-        t.append(TerrainFeature{1780, gy, 65, worldHeight - gy, PIT});
-        t.append(TerrainFeature{2480, gy - 16, 45, 16, SPIKES});
-        t.append(TerrainFeature{2780, waterSurfaceY(), 220, worldHeight - waterSurfaceY(), WATER});
-    }
-
-    return t;
+    return cachedTerrain;
 }
 
 bool MainWindow::isWaterAt(double x) const
@@ -2790,22 +3550,58 @@ void MainWindow::drawTerrain()
             turnOnPixel(wx, sy, th.terrainHighlight);
     }
 
-    for (const TerrainFeature &f : features)
+    for (int idx = 0; idx < features.size(); ++idx)
     {
-        if (f.type == PLATFORM)
+        const TerrainFeature &f = features[idx];
+        if (f.type == PLATFORM || f.type == CRACKED_PLATFORM)
         {
-            for (int y = f.y; y < f.y + f.height; ++y)
-                drawLine(f.x, y, f.x + f.width, y, (y < f.y + 4) ? th.terrainSurface : th.terrainEarth);
+            const int mx = f.x + f.width / 2;
+            const bool isBroken = (f.type == CRACKED_PLATFORM && brokenPlatformIndices.contains(idx));
+            if (isBroken)
+            {
+                // Draw only left & right intact halves, leaving the cracked middle gap open!
+                for (int y = f.y; y < f.y + f.height; ++y)
+                {
+                    const QColor c = (y < f.y + 4) ? th.terrainSurface : th.terrainEarth;
+                    drawLine(f.x, y, mx - 28, y, c);
+                    drawLine(mx + 28, y, f.x + f.width, y, c);
+                }
+                drawLine(f.x, f.y, mx - 28, f.y, th.terrainHighlight);
+                drawLine(mx + 28, f.y, f.x + f.width, f.y, th.terrainHighlight);
+            }
+            else
+            {
+                for (int y = f.y; y < f.y + f.height; ++y)
+                    drawLine(f.x, y, f.x + f.width, y, (y < f.y + 4) ? th.terrainSurface : th.terrainEarth);
 
-            drawLine(f.x, f.y, f.x + f.width, f.y, th.terrainHighlight);
-            drawLine(f.x, f.y + f.height, f.x + f.width, f.y + f.height, QColor(30, 35, 30));
+                drawLine(f.x, f.y, f.x + f.width, f.y, th.terrainHighlight);
+                drawLine(f.x, f.y + f.height, f.x + f.width, f.y + f.height, QColor(30, 35, 30));
 
-            QVector<QPoint> wedge = {
-                QPoint(f.x - 12, f.y + f.height),
-                QPoint(f.x, f.y),
-                QPoint(f.x, f.y + f.height)
-            };
-            fillPolygon(wedge, th.terrainSurface);
+                if (f.type == CRACKED_PLATFORM)
+                {
+                    // Visible jagged cracks on breakable middle section
+                    drawLine(mx - 18, f.y, mx - 8, f.y + 7, QColor(255, 95, 75));
+                    drawLine(mx - 8, f.y + 7, mx + 2, f.y + 3, QColor(255, 95, 75));
+                    drawLine(mx + 2, f.y + 3, mx + 14, f.y + f.height, QColor(255, 95, 75));
+                }
+                else
+                {
+                    QVector<QPoint> wedge = {
+                        QPoint(f.x - 12, f.y + f.height),
+                        QPoint(f.x, f.y),
+                        QPoint(f.x, f.y + f.height)
+                    };
+                    fillPolygon(wedge, th.terrainSurface);
+                }
+            }
+        }
+        else if (f.type == SPRING)
+        {
+            // Coiled metallic spring pad
+            drawThickLine(f.x, f.y + f.height, f.x + f.width, f.y + f.height, 2, QColor(120, 130, 140));
+            drawThickLine(f.x + 2, f.y + 2, f.x + f.width - 2, f.y + 2, 3, QColor(255, 225, 50));
+            drawLine(f.x + 6, f.y + 4, f.x + f.width - 6, f.y + f.height - 2, QColor(200, 210, 220));
+            drawLine(f.x + f.width - 6, f.y + 4, f.x + 6, f.y + f.height - 2, QColor(200, 210, 220));
         }
         else if (f.type == LADDER)
         {
@@ -2813,6 +3609,41 @@ void MainWindow::drawTerrain()
             drawThickLine(f.x + f.width - 3, f.y, f.x + f.width - 3, f.y + f.height, 2, QColor(185, 145, 75));
             for (int ry = f.y + 7; ry < f.y + f.height; ry += 12)
                 drawLine(f.x + 3, ry, f.x + f.width - 3, ry, QColor(240, 195, 110));
+        }
+        else if (f.type == TEMP_SHELTER || (f.type == ILLUSION_SHELTER && !consumedShelterIndices.contains(idx)))
+        {
+            const bool isIllusion = (f.type == ILLUSION_SHELTER);
+            const QColor frameCol = isIllusion ? QColor(185, 70, 210) : QColor(70, 220, 175);
+            for (int y = f.y; y < f.y + f.height; ++y)
+                drawLine(f.x, y, f.x + f.width, y, QColor(32, 42, 38));
+            drawThickLine(f.x, f.y, f.x + f.width, f.y, 2, frameCol);
+            drawThickLine(f.x, f.y, f.x, f.y + f.height, 2, frameCol);
+            drawThickLine(f.x + f.width, f.y, f.x + f.width, f.y + f.height, 2, frameCol);
+            fillCircle(f.x + f.width / 2, f.y + f.height / 2, 10, frameCol);
+            drawText(f.x + 6, f.y - 12, "SHELTER", 1, frameCol);
+        }
+        else if (f.type == SNAKE)
+        {
+            const int cx = f.x + f.width / 2;
+            if (revealedSnakeIndices.contains(idx))
+            {
+                // Full snake body revealed when triggered!
+                int prevX = cx;
+                int prevY = f.y + 8;
+                for (int sy = f.y + 14; sy <= f.y + f.height - 6; sy += 8)
+                {
+                    const int waveX = cx + qRound(std::sin((sy - f.y) * 0.14) * 9.0);
+                    drawThickLine(prevX, prevY, waveX, sy, 4, (sy % 16 < 8) ? QColor(80, 210, 65) : QColor(220, 195, 45));
+                    prevX = waveX;
+                    prevY = sy;
+                }
+            }
+            // Snake head always visible
+            fillCircle(cx, f.y + 8, 7, QColor(90, 230, 75));
+            fillCircle(cx - 2, f.y + 6, 2, QColor(255, 50, 50));
+            fillCircle(cx + 2, f.y + 6, 2, QColor(255, 50, 50));
+            drawLine(cx, f.y + 1, cx - 3, f.y - 3, QColor(255, 60, 60));
+            drawLine(cx, f.y + 1, cx + 3, f.y - 3, QColor(255, 60, 60));
         }
         else if (f.type == SPIKES)
         {
@@ -2879,11 +3710,14 @@ void MainWindow::drawPlayer()
     const int cx = x + player.width / 2;
     const int dir = player.facingRight ? 1 : -1;
 
-    fillEllipse(cx, y + 28, 17, 18, QColor(48, 85, 68));
-    drawEllipse(cx, y + 28, 17, 18, QColor(110, 180, 140));
+    const auto chars = characterProfiles();
+    const CharacterProfile &ch = chars[std::clamp(selectedCharacterIndex, 0, static_cast<int>(chars.size()) - 1)];
 
-    fillCircle(cx, y + 8, 12, QColor(42, 54, 48));
-    drawCircle(cx, y + 8, 12, QColor(95, 125, 105));
+    fillEllipse(cx, y + 28, 17, 18, ch.suitColor);
+    drawEllipse(cx, y + 28, 17, 18, ch.trimColor);
+
+    fillCircle(cx, y + 8, 12, ch.suitColor.darker(120));
+    drawCircle(cx, y + 8, 12, ch.trimColor);
 
     fillCircle(cx + dir * 6, y + 13, 4, QColor(80, 85, 82));
     drawCircle(cx + dir * 6, y + 13, 4, QColor(160, 170, 165));
@@ -2989,16 +3823,48 @@ void MainWindow::drawHUD()
     drawText(15, 27, QString::number(score), 2, QColor(255, 245, 140));
 
     drawText(150, 10, "HEALTH", 2, QColor(160, 215, 175));
-    for (int i = 0; i < MAX_HEALTH; ++i)
+    for (int i = 0; i < player.maxHealth; ++i)
     {
         const bool activeHeart = (i < player.health);
-        drawHeart(162 + i * 22, 34, 7,
+        drawHeart(162 + i * 20, 34, 7,
                   activeHeart ? QColor(255, 60, 75) : QColor(65, 30, 35),
                   activeHeart);
     }
 
-    drawText(315, 10, "SECTOR", 2, QColor(160, 215, 175));
-    drawText(315, 27, QString::number(currentLevel), 2, th.rainColor);
+    drawText(330, 10, th.name, 1, th.rainColor);
+    const int lvlSec = levelFrames / FPS;
+    const int totSec = totalRunFrames / FPS;
+    const QString timeStr = QString("LVL %1:%2  TOT %3:%4")
+                                .arg(lvlSec / 60, 2, 10, QChar('0')).arg(lvlSec % 60, 2, 10, QChar('0'))
+                                .arg(totSec / 60, 2, 10, QChar('0')).arg(totSec % 60, 2, 10, QChar('0'));
+    drawText(330, 27, timeStr, 1, QColor(180, 225, 200));
+
+    if (newHighScoreBannerFrames > 0 && (newHighScoreBannerFrames / 10) % 2 == 0)
+    {
+        const QString hiMsg = "NEW HIGH SCORE!";
+        drawText((canvasWidth - textWidth(hiMsg, 3)) / 2, 62, hiMsg, 3, QColor(255, 235, 60));
+    }
+
+    // TOP-RIGHT COUNTDOWNS: Lightning & Toxic Pool
+    const int rightX = std::max(540, canvasWidth - 235);
+    if (currentLevel == 1)
+    {
+        drawText(rightX, 10, "THUNDER: DORMANT", 1, QColor(120, 160, 140));
+    }
+    else if (lightningWarningFrames > 0)
+    {
+        const double sec = lightningWarningFrames / static_cast<double>(FPS);
+        drawText(rightX, 10, QString("STRIKE IN: %1S").arg(sec, 0, 'f', 1), 2, QColor(255, 70, 70));
+    }
+    else
+    {
+        const double sec = std::max(0, lightningCountdown) / static_cast<double>(FPS);
+        drawText(rightX, 10, QString("THUNDER: %1S").arg(sec, 0, 'f', 1), 1, QColor(255, 225, 90));
+    }
+
+    const double toxicSec = std::max(0, player.toxicPoolFrames) / static_cast<double>(FPS);
+    const QColor toxicColor = player.swimming ? QColor(255, 90, 90) : QColor(110, 255, 150);
+    drawText(rightX, 29, QString("TOXIC POOL: %1S").arg(toxicSec, 0, 'f', 1), 1, toxicColor);
 
     QString active = "NONE";
     QColor activeColor(140, 160, 150);
@@ -3062,46 +3928,349 @@ void MainWindow::drawHUD()
 
 void MainWindow::drawStartScreen()
 {
-    for (int i = 0; i < 48; ++i)
+    // 1. Atmospheric Sky Gradient
+    for (int y = 0; y < canvasHeight; ++y)
     {
-        int x = (i * 83 + 31) % canvasWidth;
-        int y = (i * 47 + 65) % canvasHeight;
-        drawLine(x, y, x - 2, y + 14, QColor(45, 140, 55));
+        const double t = static_cast<double>(y) / std::max(1, canvasHeight - 1);
+        const int r = qRound(8 + t * 14);
+        const int g = qRound(18 + t * 28);
+        const int b = qRound(12 + t * 18);
+        drawLine(0, y, canvasWidth - 1, y, QColor(r, g, b));
     }
 
+    // 2. Wasteland Silhouette along bottom
+    for (int x = 0; x < canvasWidth; x += 60)
+    {
+        const int bh = 55 + ((x * 37 + 19) % 90);
+        for (int y = canvasHeight - bh; y < canvasHeight; ++y)
+            drawLine(x, y, std::min(canvasWidth - 1, x + 56), y, QColor(10, 18, 14));
+    }
+
+    // 3. Naturally Scattered Raindrops (no diagonal line!)
+    for (int i = 0; i < 65; ++i)
+    {
+        const int x = ((i * 397 + 71) ^ (i * 113)) % std::max(1, canvasWidth);
+        const int y = ((i * 613 + 43) ^ (i * 251)) % std::max(1, canvasHeight);
+        drawRaindropTeardrop(std::abs(x), std::abs(y), 2, 13, QColor(45, 175, 70), QColor(185, 255, 145));
+    }
+
+    // Proportional Vertical Centering
+    const int totalUIH = 580;
+    const int topY = std::max(18, (canvasHeight - totalUIH) / 2);
+    const int cx = canvasWidth / 2;
+
+    const int titleScale = (canvasWidth >= 1300) ? 6 : 5;
     const QString title = "NUCLEAR RAINDROP EVASION";
-    drawText((canvasWidth - textWidth(title, 4)) / 2, 75,
-             title, 4, QColor(120, 255, 80), 2);
+    const int titleW = textWidth(title, titleScale, 2);
+    const int titleX = cx - titleW / 2;
+    // Crisp drop-shadow + bold neon title
+    drawText(titleX + 3, topY + 3, title, titleScale, QColor(12, 35, 16), 2);
+    drawText(titleX, topY, title, titleScale, QColor(115, 255, 85), 2);
+    drawThickLine(titleX, topY + titleScale * 7 + 4, titleX + titleW, topY + titleScale * 7 + 4, 2, QColor(75, 200, 65));
 
-    const QString sub = "NON-LINEAR RETRO RASTER PLATFORMER";
-    drawText((canvasWidth - textWidth(sub, 2)) / 2, 135,
-             sub, 2, QColor(215, 245, 160), 2);
+    const QString story1 = "WHEN THE SKY IGNITED, HE FELL INTO THE ABYSS OF A TOXIC WASTELAND.";
+    const QString story2 = "SURROUNDED BY MUTANT FOES AND FEW ALLIES, ONLY ONE HOPE REMAINS:";
+    const QString story3 = "CLIMB THROUGH 13 FALLOUT SECTORS TO REUNITE WITH HIS FAMILY.";
+    drawText(cx - textWidth(story1, 2) / 2, topY + 52, story1, 2, QColor(195, 230, 205), 1);
+    drawText(cx - textWidth(story2, 2) / 2, topY + 74, story2, 2, QColor(195, 230, 205), 1);
+    drawText(cx - textWidth(story3, 2) / 2, topY + 96, story3, 2, QColor(255, 225, 100), 1);
 
-    int cx = canvasWidth / 2;
-    fillEllipse(cx, 250, 24, 28, QColor(48, 85, 68));
-    fillCircle(cx, 220, 17, QColor(42, 54, 48));
-    fillCircle(cx + 4, 219, 4, QColor(90, 255, 150));
-    drawPlayerUmbrella(cx, 200, 2);
+    const QString hiText = QString("HIGH SCORE: %1").arg(highScore);
+    drawText(cx - textWidth(hiText, 2) / 2, topY + 122, hiText, 2, QColor(255, 235, 90), 2);
 
-    // Companion robot next to player on start screen
-    fillCircle(cx + 45, 195, 9, QColor(225, 235, 245));
-    drawCircle(cx + 45, 195, 9, QColor(70, 95, 125));
-    fillCircle(cx + 45, 195, 4, QColor(0, 210, 255));
+    // Character Selection Card
+    const QVector<CharacterProfile> chars = characterProfiles();
+    const int idx = std::clamp(selectedCharacterIndex, 0, static_cast<int>(chars.size()) - 1);
+    const CharacterProfile &ch = chars[idx];
+    const bool unlocked = (currentMode == MODE_PEACEFUL) || (highScore >= ch.unlockScore);
 
-    drawText((canvasWidth - textWidth("ENTER / SPACE / START TO PLAY", 3)) / 2,
-             320, "ENTER / SPACE / START TO PLAY", 3, QColor(255, 245, 140), 2);
+    const int boxW = std::min(860, canvasWidth - 80);
+    const int boxX = cx - boxW / 2;
+    const int boxY = topY + 150;
+    const int boxH = 225;
 
-    drawText((canvasWidth - textWidth("GOAL: REACH THE TOP-RIGHT FALLOUT SHELTER VIA ANY ROUTE!", 2)) / 2,
-             365, "GOAL: REACH THE TOP-RIGHT FALLOUT SHELTER VIA ANY ROUTE!", 2, QColor(140, 255, 170), 1);
+    for (int y = boxY; y < boxY + boxH; ++y)
+        drawLine(boxX, y, boxX + boxW, y, QColor(16, 28, 22));
+    const QColor borderCol = unlocked ? ch.trimColor : QColor(200, 65, 65);
+    drawThickLine(boxX, boxY, boxX + boxW, boxY, 2, borderCol);
+    drawThickLine(boxX, boxY + boxH, boxX + boxW, boxY + boxH, 2, borderCol);
+    drawThickLine(boxX, boxY, boxX, boxY + boxH, 2, borderCol);
+    drawThickLine(boxX + boxW, boxY, boxX + boxW, boxY + boxH, 2, borderCol);
 
-    drawText((canvasWidth - textWidth("MULTI-PATH: HIGH SKYWAY, GROUND EXPRESS, OR WEAVE THROUGH MID-CATWALKS", 2)) / 2,
-             395, "MULTI-PATH: HIGH SKYWAY, GROUND EXPRESS, OR WEAVE THROUGH MID-CATWALKS", 2, QColor(255, 220, 80), 1);
+    // Bright Left/Right Character Buttons
+    menuCharPrevRect = QRect(boxX + 14, boxY + 86, 42, 52);
+    menuCharNextRect = QRect(boxX + boxW - 56, boxY + 86, 42, 52);
+    for (int y = menuCharPrevRect.top(); y <= menuCharPrevRect.bottom(); ++y)
+    {
+        drawLine(menuCharPrevRect.left(), y, menuCharPrevRect.right(), y, QColor(38, 68, 52));
+        drawLine(menuCharNextRect.left(), y, menuCharNextRect.right(), y, QColor(38, 68, 52));
+    }
+    drawText(menuCharPrevRect.left() + 13, menuCharPrevRect.top() + 14, "<", 3, QColor(255, 240, 120));
+    drawText(menuCharNextRect.left() + 13, menuCharNextRect.top() + 14, ">", 3, QColor(255, 240, 120));
 
-    drawText((canvasWidth - textWidth("A/D: MOVE   W/SPACE: JUMP   W/S: LADDERS   S/DOWN: DROP THROUGH PLATFORMS", 2)) / 2,
-             425, "A/D: MOVE   W/SPACE: JUMP   W/S: LADDERS   S/DOWN: DROP THROUGH PLATFORMS", 2, QColor(180, 220, 200), 1);
+    // Character Skin Preview
+    const int px = boxX + 125;
+    const int py = boxY + 125;
+    fillEllipse(px, py + 18, 28, 32, ch.suitColor);
+    fillCircle(px, py - 18, 19, ch.suitColor.darker(120));
+    fillCircle(px + 6, py - 19, 5, ch.visorColor);
+    drawPlayerUmbrella(px, py - 40, 2);
 
-    drawText((canvasWidth - textWidth("F11 / F: PURE FULLSCREEN     P: PAUSE     R: RESTART", 2)) / 2,
-             455, "F11 / F: PURE FULLSCREEN     P: PAUSE     R: RESTART", 2, QColor(140, 175, 165), 1);
+    // Character Dropdown Header
+    const int infoX = boxX + 200;
+    const QString charHeader = QString("[%1/7] %2  v").arg(idx + 1).arg(ch.name);
+    menuCharDropRect = QRect(infoX, boxY + 14, boxW - 270, 34);
+    for (int y = menuCharDropRect.top(); y <= menuCharDropRect.bottom(); ++y)
+        drawLine(menuCharDropRect.left(), y, menuCharDropRect.right(), y, QColor(28, 48, 38));
+    drawText(infoX + 12, boxY + 21, charHeader, 3, unlocked ? ch.trimColor : QColor(255, 95, 95), 2);
+    drawText(infoX, boxY + 56, "CLASS: " + ch.role, 2, QColor(200, 235, 215), 1);
+
+    // Clean Scale-2 Stat Bars
+    auto drawStatBar = [&](int sy, const QString &label, double val, double maxVal, const QColor &col) {
+        drawText(infoX, sy, label, 2, QColor(190, 220, 200));
+        const int barX = infoX + 185;
+        const int barW = std::max(140, boxW - 460);
+        for (int y = sy + 1; y < sy + 13; ++y)
+            drawLine(barX, y, barX + barW, y, QColor(30, 44, 36));
+        const int fillW = std::clamp(qRound((val / maxVal) * barW), 4, barW);
+        for (int y = sy + 2; y < sy + 12; ++y)
+            drawLine(barX + 1, y, barX + fillW - 1, y, col);
+    };
+    drawStatBar(boxY + 84,  QString("HEARTS %1").arg(ch.initialHealth), ch.initialHealth, 8.0, QColor(255, 70, 90));
+    drawStatBar(boxY + 108, QString("SPEED %1").arg(ch.speed, 0, 'f', 1), ch.speed, 7.5, QColor(255, 225, 70));
+    drawStatBar(boxY + 132, QString("SHIELD %1S").arg(ch.initialShieldSec), ch.initialShieldSec, 15.0, QColor(80, 240, 220));
+    drawStatBar(boxY + 156, QString("TOXIC %1S").arg(ch.toxicPoolSec, 0, 'f', 1), ch.toxicPoolSec, 10.0, QColor(110, 255, 130));
+
+    if (unlocked)
+        drawText(infoX, boxY + 190, (currentMode == MODE_PEACEFUL) ? "UNLOCKED (PEACEFUL MODE)" : "STATUS: UNLOCKED & READY", 2, QColor(100, 255, 130), 1);
+    else
+        drawText(infoX, boxY + 190, QString("LOCKED - REACH %1 PTS").arg(ch.unlockScore), 2, QColor(255, 95, 95), 1);
+
+    // Side-by-Side Difficulty & Mode Row
+    const int ctrlY = boxY + boxH + 14;
+    const int halfW = (boxW - 16) / 2;
+    menuDiffPrevRect = QRect(boxX, ctrlY, 38, 38);
+    menuDiffDropRect = QRect(boxX + 42, ctrlY, halfW - 84, 38);
+    menuDiffNextRect = QRect(boxX + halfW - 38, ctrlY, 38, 38);
+    for (int y = ctrlY; y <= ctrlY + 38; ++y)
+    {
+        drawLine(menuDiffPrevRect.left(), y, menuDiffPrevRect.right(), y, QColor(58, 48, 25));
+        drawLine(menuDiffDropRect.left(), y, menuDiffDropRect.right(), y, QColor(36, 30, 18));
+        drawLine(menuDiffNextRect.left(), y, menuDiffNextRect.right(), y, QColor(58, 48, 25));
+    }
+    drawText(menuDiffPrevRect.left() + 12, ctrlY + 10, "<", 2, QColor(255, 215, 80));
+    drawText(menuDiffNextRect.left() + 12, ctrlY + 10, ">", 2, QColor(255, 215, 80));
+    const QString diffStr = QString("DIFF: %1 v").arg(difficultyName(currentDifficulty));
+    drawText(menuDiffDropRect.left() + (menuDiffDropRect.width() - textWidth(diffStr, 2)) / 2, ctrlY + 11, diffStr, 2, QColor(255, 215, 80), 1);
+
+    menuModeRect = QRect(boxX + halfW + 16, ctrlY, halfW, 38);
+    for (int y = menuModeRect.top(); y <= menuModeRect.bottom(); ++y)
+        drawLine(menuModeRect.left(), y, menuModeRect.right(), y, QColor(22, 46, 58));
+    const QString modeStr = QString("MODE: %1 v").arg(modeName(currentMode));
+    drawText(menuModeRect.left() + (menuModeRect.width() - textWidth(modeStr, 2)) / 2, ctrlY + 11, modeStr, 2, QColor(110, 235, 255), 1);
+
+    // Big Glowing DEPLOY Button
+    menuDeployRect = QRect(cx - 230, ctrlY + 50, 460, 48);
+    const QColor deployBg = unlocked ? QColor(35, 125, 58) : QColor(95, 35, 35);
+    for (int y = menuDeployRect.top(); y <= menuDeployRect.bottom(); ++y)
+        drawLine(menuDeployRect.left(), y, menuDeployRect.right(), y, deployBg);
+    drawThickLine(menuDeployRect.left(), menuDeployRect.top(), menuDeployRect.right(), menuDeployRect.top(), 2, QColor(140, 255, 160));
+    drawThickLine(menuDeployRect.left(), menuDeployRect.bottom(), menuDeployRect.right(), menuDeployRect.bottom(), 2, QColor(140, 255, 160));
+    const QString deployMsg = unlocked ? "DEPLOY TO SECTOR 1" : "CHARACTER LOCKED";
+    drawText(cx - textWidth(deployMsg, 3) / 2, menuDeployRect.top() + 13,
+             deployMsg, 3, unlocked ? QColor(255, 255, 160) : QColor(255, 120, 120), 2);
+
+    // 4 Save Slots Bar
+    const int slotW = (boxW - 30) / 4;
+    const int slotY = ctrlY + 110;
+    for (int i = 0; i < 4; ++i)
+    {
+        menuSlotRects[i] = QRect(boxX + i * (slotW + 10), slotY, slotW, 56);
+        const QColor bg = (i == activeSaveSlot) ? QColor(28, 56, 42) : QColor(18, 30, 24);
+        for (int y = menuSlotRects[i].top(); y <= menuSlotRects[i].bottom(); ++y)
+            drawLine(menuSlotRects[i].left(), y, menuSlotRects[i].right(), y, bg);
+        drawLine(menuSlotRects[i].left(), menuSlotRects[i].top(), menuSlotRects[i].right(), menuSlotRects[i].top(), QColor(90, 185, 120));
+        drawText(menuSlotRects[i].left() + 10, menuSlotRects[i].top() + 8, QString("SLOT %1").arg(i + 1), 2, QColor(255, 225, 90));
+        const QString info = saveSlots[i].occupied
+                                 ? QString("SEC %1 | %2").arg(saveSlots[i].checkpointLevel).arg(saveSlots[i].score)
+                                 : "EMPTY (NEW)";
+        drawText(menuSlotRects[i].left() + 10, menuSlotRects[i].top() + 30, info, 2, QColor(180, 230, 200));
+    }
+
+    // FORGET ALL CHARACTERS Button (top-left of Main Menu)
+    menuForgetRect = QRect(20, 18, 170, 36);
+    for (int y = menuForgetRect.top(); y <= menuForgetRect.bottom(); ++y)
+        drawLine(menuForgetRect.left(), y, menuForgetRect.right(), y, QColor(65, 28, 32));
+    drawThickLine(menuForgetRect.left(), menuForgetRect.top(), menuForgetRect.right(), menuForgetRect.top(), 2, QColor(255, 95, 95));
+    drawText(menuForgetRect.left() + 14, menuForgetRect.top() + 10, "FORGET ALL", 2, QColor(255, 140, 140));
+
+    // HELP Button (top-right of Main Menu)
+    menuHelpRect = QRect(canvasWidth - 130, 18, 110, 36);
+    for (int y = menuHelpRect.top(); y <= menuHelpRect.bottom(); ++y)
+        drawLine(menuHelpRect.left(), y, menuHelpRect.right(), y, QColor(32, 58, 72));
+    drawThickLine(menuHelpRect.left(), menuHelpRect.top(), menuHelpRect.right(), menuHelpRect.top(), 2, QColor(110, 235, 255));
+    drawText(menuHelpRect.left() + 26, menuHelpRect.top() + 10, "HELP", 2, QColor(110, 235, 255));
+
+    // Render Active Dropdown Overlay
+    dropdownItemRects.clear();
+    if (openDropdown != 0)
+    {
+        QStringList items;
+        QRect anchor;
+        if (openDropdown == 1)
+        {
+            anchor = menuCharDropRect;
+            for (const auto &c : chars)
+                items << (highScore >= c.unlockScore ? c.name : QString("%1 (LOCKED %2)").arg(c.name).arg(c.unlockScore));
+        }
+        else if (openDropdown == 2)
+        {
+            anchor = menuDiffDropRect;
+            for (int i = 0; i < 7; ++i)
+                items << difficultyName(static_cast<DifficultySetting>(i));
+        }
+        else if (openDropdown == 3)
+        {
+            anchor = menuModeRect;
+            for (int i = 0; i < 4; ++i)
+                items << modeName(static_cast<GameMode>(i));
+        }
+
+        const int itemH = 26;
+        const int listY = anchor.bottom() + 2;
+        for (int i = 0; i < items.size(); ++i)
+        {
+            QRect r(anchor.left(), listY + i * itemH, anchor.width(), itemH);
+            dropdownItemRects.append(r);
+            for (int y = r.top(); y < r.bottom(); ++y)
+                drawLine(r.left(), y, r.right(), y, (i % 2 == 0) ? QColor(20, 32, 26) : QColor(26, 40, 32));
+            drawLine(r.left(), r.bottom(), r.right(), r.bottom(), QColor(80, 140, 100));
+            drawText(r.left() + 10, r.top() + 6, items[i], 2, QColor(235, 250, 220), 1);
+        }
+    }
+
+    if (showHelpOverlay)
+    {
+        const int hw = std::min(820, canvasWidth - 60);
+        const int hx = cx - hw / 2;
+        const int hy = std::max(30, (canvasHeight - 460) / 2);
+        for (int y = hy; y < hy + 460; ++y)
+            drawLine(hx, y, hx + hw, y, QColor(12, 22, 18));
+        drawThickLine(hx, hy, hx + hw, hy, 2, QColor(110, 235, 255));
+        drawThickLine(hx, hy + 460, hx + hw, hy + 460, 2, QColor(110, 235, 255));
+
+        drawText(cx - textWidth("FIELD MANUAL: ALLIES, ENEMIES & HAZARDS", 3) / 2, hy + 18,
+                 "FIELD MANUAL: ALLIES, ENEMIES & HAZARDS", 3, QColor(110, 235, 255));
+
+        drawText(hx + 24, hy + 65,  "ALLIES (TIMED COMPANIONS):", 2, QColor(110, 255, 130));
+        drawText(hx + 24, hy + 90,  "- CYBER-DRONE: AUTO-TARGETS & SHOOTS LASERS AT ENEMIES", 2, QColor(200, 235, 215));
+        drawText(hx + 24, hy + 114, "- MEDIC-BOT: PERIODICALLY RESTORES +1 HEART", 2, QColor(200, 235, 215));
+        drawText(hx + 24, hy + 138, "- AEGIS-DRONE: PROJECTS A PROTECTIVE ENERGY BARRIER", 2, QColor(200, 235, 215));
+
+        drawText(hx + 24, hy + 176, "ENEMIES:", 2, QColor(255, 95, 95));
+        drawText(hx + 24, hy + 201, "- SHAMBLER ZOMBIE & LEAPING GHOUL: GROUND PATROL (STOMPABLE)", 2, QColor(235, 200, 200));
+        drawText(hx + 24, hy + 225, "- WINGED RAD-BAT & VOLT-WISP: AERIAL HAZARDS", 2, QColor(235, 200, 200));
+        drawText(hx + 24, hy + 249, "- ACID SPITTER & ARMORED BRUTE (2-HIT TANK)", 2, QColor(235, 200, 200));
+
+        drawText(hx + 24, hy + 287, "SHIELDS, SHELTERS & TRAPS:", 2, QColor(255, 225, 90));
+        drawText(hx + 24, hy + 312, "- RAD SHIELD: PROTECTS FROM EVERYTHING (RAIN, ZOMBIES, SNAKES, THUNDER)", 2, QColor(100, 245, 235));
+        drawText(hx + 24, hy + 336, "- REAL SHELTER (CYAN): HEALS +3 HEARTS, GRANTS SHIELD & PET", 2, QColor(140, 245, 220));
+        drawText(hx + 24, hy + 360, "- ILLUSION SHELTER (PURPLE): ACTUALLY A SNAKE TRAP!", 2, QColor(215, 120, 255));
+        drawText(hx + 24, hy + 384, "- THUNDER: UMBRELLA/SHIELD ABSORBS IT, ELSE MIN(5, HP) DMG", 2, QColor(255, 225, 120));
+
+        drawText(cx - textWidth("CLICK ANYWHERE OR PRESS ESC TO CLOSE", 2) / 2, hy + 415,
+                 "CLICK ANYWHERE OR PRESS ESC TO CLOSE", 2, QColor(255, 245, 140));
+    }
+}
+
+void MainWindow::drawLevelClearedScreen()
+{
+    for (int y = 90; y < 510; ++y)
+        drawLine(80, y, canvasWidth - 80, y, QColor(12, 22, 18));
+
+    static const char *nolanQuotes[12] = {
+        "HIS JOURNEY TAKES THE NEXT PHASE THROUGH THE SULFUR REFINERY. DO NOT TRUST YOUR MEMENTO.",
+        "NOW HE MUST CLEAR THIS LEVEL. AN IDEA IS LIKE A VIRUS - RESILIENT AND CONTAGIOUS.",
+        "THE CHERENKOV CORE HUMS. WE LIVE IN A TWILIGHT WORLD, AND THERE ARE NO FRIENDS AT DUSK.",
+        "REACTOR MELTDOWN AHEAD. DO NOT GO GENTLE INTO THAT GOOD NIGHT.",
+        "GROUND ZERO CITADEL. EVERY GREAT MAGIC TRICK CONSISTS OF THREE PARTS: THE PRESTIGE.",
+        "RADIOLYTIC PYRE BURNS. IT IS NOT WHO WE ARE UNDERNEATH, BUT WHAT WE DO THAT DEFINES US.",
+        "OBSIDIAN TRENCH. YOU MUST NOT BE AFRAID TO DREAM A LITTLE BIGGER, DARLING.",
+        "COBALT FALLOUT. TIME IS RELATIVE - WHAT HAPPENED, HAPPENED.",
+        "ASH WASTES. SOME MEN JUST WANT TO WATCH THE WORLD BURN.",
+        "PLASMA STORMFRONT. MANKIND WAS BORN ON EARTH, IT WAS NEVER MEANT TO DIE HERE.",
+        "BIO-DOME RUINS. THE NIGHT IS DARKEST JUST BEFORE THE DAWN.",
+        "URANIUM CORE. NOW I AM BECOME DEATH, THE DESTROYER OF WORLDS - ONE LAST CLIMB!"
+    };
+
+    const int qIdx = std::clamp(currentLevel - 1, 0, 11);
+    const int lvlSec = levelFrames / FPS;
+    const int totSec = totalRunFrames / FPS;
+
+    const QString hdr = QString("SECTOR %1 CLEARED!").arg(currentLevel);
+    drawText((canvasWidth - textWidth(hdr, 4)) / 2, 120, hdr, 4, QColor(110, 255, 130), 2);
+
+    const QString tStr = QString("SECTOR TIME: %1:%2   |   TOTAL TIME: %3:%4")
+                             .arg(lvlSec / 60, 2, 10, QChar('0')).arg(lvlSec % 60, 2, 10, QChar('0'))
+                             .arg(totSec / 60, 2, 10, QChar('0')).arg(totSec % 60, 2, 10, QChar('0'));
+    drawText((canvasWidth - textWidth(tStr, 2)) / 2, 175, tStr, 2, QColor(255, 235, 120), 1);
+
+    const QString quote = QString(nolanQuotes[qIdx]);
+    drawText((canvasWidth - textWidth(quote, 2)) / 2, 230, quote, 2, QColor(180, 235, 255), 1);
+
+    // Allow switching unlocked characters on the loading screen!
+    const auto chars = characterProfiles();
+    const CharacterProfile &curChar = chars[std::clamp(selectedCharacterIndex, 0, static_cast<int>(chars.size()) - 1)];
+    levelCharPrevRect = QRect(canvasWidth / 2 - 220, 285, 40, 30);
+    levelCharNextRect = QRect(canvasWidth / 2 + 180, 285, 40, 30);
+    for (int y = 285; y <= 315; ++y)
+    {
+        drawLine(levelCharPrevRect.left(), y, levelCharPrevRect.right(), y, QColor(35, 55, 45));
+        drawLine(levelCharNextRect.left(), y, levelCharNextRect.right(), y, QColor(35, 55, 45));
+    }
+    drawText(levelCharPrevRect.left() + 12, 291, "<", 2, QColor(255, 235, 110));
+    drawText(levelCharNextRect.left() + 12, 291, ">", 2, QColor(255, 235, 110));
+    const QString charSwitch = "OPERATIVE: " + curChar.name;
+    drawText((canvasWidth - textWidth(charSwitch, 2)) / 2, 292, charSwitch, 2, curChar.trimColor, 1);
+
+    const QString nextMsg = "CLICK ANYWHERE OR PRESS ENTER / SPACE FOR NEXT SECTOR";
+    drawText((canvasWidth - textWidth(nextMsg, 2)) / 2, 355, nextMsg, 2, QColor(255, 245, 140), 1);
+}
+
+void MainWindow::drawVictoryScreen()
+{
+    for (int y = 70; y < 520; ++y)
+        drawLine(70, y, canvasWidth - 70, y, QColor(12, 26, 20));
+
+    const QString title = "CAMPAIGN VICTORY!";
+    drawText((canvasWidth - textWidth(title, 4)) / 2, 95, title, 4, QColor(110, 255, 130), 2);
+
+    const int totSec = totalRunFrames / FPS;
+    const QString finalScore = QString("SCORE: %1  |  HIGH: %2  |  TIME: %3:%4")
+                                   .arg(score).arg(highScore)
+                                   .arg(totSec / 60, 2, 10, QChar('0')).arg(totSec % 60, 2, 10, QChar('0'));
+    drawText((canvasWidth - textWidth(finalScore, 2)) / 2, 150, finalScore, 2, QColor(140, 240, 255), 1);
+
+    const QString c1 = "AFTER AN ODYSSEY OF INTERSTELLAR PROPORTIONS THROUGH INSOMNIA AND HORRORS";
+    const QString c2 = "OF OPPENHEIMER'S WORST DREAMS, HE FINALLY REUNITES WITH HIS FAMILY AND GAINS";
+    const QString c3 = "WORLDWIDE PRESTIGE. SHOULD HE KEEP THIS HERO'S JOURNEY, NO LESS IN PROPORTION";
+    const QString c4 = "THAN BATMAN AS A MENTAL MEMENTO, OR PARTAKE IN ANOTHER INCEPTION TO SEE HOW FAR HE CAN GO?";
+    drawText((canvasWidth - textWidth(c1, 1)) / 2, 195, c1, 1, QColor(235, 245, 210), 1);
+    drawText((canvasWidth - textWidth(c2, 1)) / 2, 212, c2, 1, QColor(235, 245, 210), 1);
+    drawText((canvasWidth - textWidth(c3, 1)) / 2, 229, c3, 1, QColor(235, 245, 210), 1);
+    drawText((canvasWidth - textWidth(c4, 1)) / 2, 246, c4, 1, QColor(255, 225, 120), 1);
+
+    victoryEndlessRect = QRect(canvasWidth / 2 - 230, 305, 460, 42);
+    for (int y = victoryEndlessRect.top(); y <= victoryEndlessRect.bottom(); ++y)
+        drawLine(victoryEndlessRect.left(), y, victoryEndlessRect.right(), y, QColor(40, 95, 55));
+    const QString endTxt = "ANOTHER INCEPTION (ENDLESS MODE FROM SECTOR 1)";
+    drawText((canvasWidth - textWidth(endTxt, 2)) / 2, victoryEndlessRect.top() + 13, endTxt, 2, QColor(255, 235, 110), 1);
+
+    victoryMenuRect = QRect(canvasWidth / 2 - 170, 365, 340, 38);
+    for (int y = victoryMenuRect.top(); y <= victoryMenuRect.bottom(); ++y)
+        drawLine(victoryMenuRect.left(), y, victoryMenuRect.right(), y, QColor(45, 55, 65));
+    const QString menuTxt = "END GAMEPLAY (MAIN MENU)";
+    drawText((canvasWidth - textWidth(menuTxt, 2)) / 2, victoryMenuRect.top() + 11, menuTxt, 2, QColor(200, 230, 210), 1);
 }
 
 void MainWindow::drawGameOverScreen()
@@ -3124,10 +4293,14 @@ void MainWindow::drawGameOverScreen()
              finalScore, 4, QColor(255, 235, 140), 2);
 
     QString reached = "REACHED " + getLevelTheme(currentLevel).name;
-    drawText((canvasWidth - textWidth(reached, 2)) / 2, 320,
+    drawText((canvasWidth - textWidth(reached, 2)) / 2, 310,
              reached, 2, QColor(160, 235, 185), 1);
 
-    drawText((canvasWidth - textWidth("PRESS R OR CLICK RESTART", 3)) / 2, 375,
+    const QString failStory = "THE WASTELAND CLAIMED YOU, BUT HIS FAMILY STILL WAITS. RISE AGAIN!";
+    drawText((canvasWidth - textWidth(failStory, 2)) / 2, 345,
+             failStory, 2, QColor(255, 200, 120), 1);
+
+    drawText((canvasWidth - textWidth("PRESS R OR CLICK RESTART", 3)) / 2, 390,
              "PRESS R OR CLICK RESTART", 3, QColor(120, 240, 170), 2);
 }
 
@@ -3186,13 +4359,7 @@ bool MainWindow::protectedFromRain() const
 
 bool MainWindow::shelteredByPlatform() const
 {
-    const double px = player.x + player.width / 2.0;
-    const double py = player.y;
-    for (const TerrainFeature &t : terrainLayout())
-    {
-        if (t.type == PLATFORM && px >= t.x && px <= t.x + t.width && t.y < py && (py - t.y) < 220)
-            return true;
-    }
+    // Platforms no longer shield players from raindrops; only Umbrellas and Rad Shields protect!
     return false;
 }
 
@@ -3234,7 +4401,10 @@ QColor MainWindow::powerColor(PowerType type) const
     case BIG_UMBRELLA: return QColor(245, 205, 35);
     case LARGE_UMBRELLA: return QColor(60, 240, 195);
     case HEALTH_POWER: return QColor(255, 65, 80);
-    case ROBOT_PET: return QColor(0, 210, 255);
+    case ROBOT_PET:
+    case MEDIC_PET:
+    case AEGIS_PET: return QColor(0, 210, 255);
+    case LANTERN_POWER: return QColor(255, 195, 50);
     case SPEED_BOOST: return QColor(255, 235, 50);
     case SHIELD_POWER: return QColor(80, 245, 215);
     case JUMP_BOOST: return QColor(110, 255, 130);

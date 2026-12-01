@@ -4,6 +4,7 @@
 #include <QMainWindow>
 #include <QImage>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QResizeEvent>
 #include <QTimer>
 #include <QVector>
@@ -56,6 +57,7 @@ public:
 protected:
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
 private slots:
@@ -71,7 +73,49 @@ private:
         START_SCREEN,
         PLAYING,
         LEVEL_CLEARED,
+        VICTORY_SCREEN,
         GAME_OVER
+    };
+
+    enum DifficultySetting
+    {
+        DIFF_TRINITY = 0,
+        DIFF_SMILING_BUDDHA,
+        DIFF_LITTLE_BOY,
+        DIFF_FAT_MAN,
+        DIFF_SHAKTI,
+        DIFF_CASTLE_BRAVO,
+        DIFF_TSAR_BOMBA
+    };
+
+    enum GameMode
+    {
+        MODE_SURVIVAL = 0,
+        MODE_IRONMAN,
+        MODE_PEACEFUL,
+        MODE_ENDLESS
+    };
+
+    enum AllyKind
+    {
+        ALLY_CYBER_DRONE = 0,
+        ALLY_MEDIC_BOT,
+        ALLY_AEGIS_DRONE
+    };
+
+    struct CharacterProfile
+    {
+        QString name;
+        QString role;
+        int unlockScore = 0;
+        int initialHealth = 4;
+        double speed = 5.0;
+        double jumpPower = 12.0;
+        int initialShieldSec = 0;
+        double toxicPoolSec = 2.5;
+        QColor suitColor;
+        QColor trimColor;
+        QColor visorColor;
     };
 
     enum PowerType
@@ -88,10 +132,13 @@ private:
         MAGNET_POWER,    // Scavenger Magnet
         SLOW_RAIN,       // Neutralizing Decontaminant
         DOUBLE_SCORE,    // 2X Scavenge Multiplier
-        ROBOT_PET        // Cyber-Drone Friendly Robot Companion!
+        ROBOT_PET,       // Cyber-Drone Friendly Robot Companion!
+        MEDIC_PET,       // Medic-Bot Companion (heals periodically)
+        AEGIS_PET,       // Aegis-Drone Companion (absorbs hazard hit)
+        LANTERN_POWER    // Repulsion Lantern (repels enemies away)
     };
 
-    enum TerrainType { PLATFORM, SPIKES, WATER, PIT, LADDER };
+    enum TerrainType { PLATFORM, CRACKED_PLATFORM, SPRING, SPIKES, WATER, PIT, LADDER, SNAKE, TEMP_SHELTER, ILLUSION_SHELTER };
 
     struct TerrainFeature
     {
@@ -120,13 +167,15 @@ private:
         QColor color = QColor(180, 255, 80);
     };
 
-    enum EnemyKind { ROAMING_ENEMY, BOUNCING_ENEMY, FLYING_ENEMY };
+    enum EnemyKind { ROAMING_ENEMY, BOUNCING_ENEMY, FLYING_ENEMY, SPITTER_ENEMY, BRUTE_ENEMY, WISP_ENEMY };
 
     struct Enemy
     {
         double x = 0, y = 0, vx = 1.0, vy = 0;
         int width = 36, height = 44;
         int phase = 0;
+        int hp = 1;
+        int shootCooldown = 0;
         EnemyKind kind = ROAMING_ENEMY;
         bool active = true;
     };
@@ -156,6 +205,7 @@ private:
         int activeFrames = 0; // 1800 frames = 30 seconds!
         int shootCooldown = 0;
         int phase = 0;
+        AllyKind kind = ALLY_CYBER_DRONE;
         bool active = false;
     };
 
@@ -167,7 +217,11 @@ private:
         int height = 48;
         double normalSpeed = 5.0;
         double currentSpeed = 5.0;
-        int health = 5;
+        double jumpPower = 12.0;
+        int health = 4;
+        int maxHealth = 4;
+        int toxicPoolFrames = 150;
+        int maxToxicPoolFrames = 150;
         int invulnerableFrames = 0;
         int umbrellaTier = 0; // 0=none, 1=Short, 2=Medium, 3=Large
         int umbrellaFrames = 0;
@@ -178,6 +232,7 @@ private:
         int magnetFrames = 0;
         int slowRainFrames = 0;
         int doubleScoreFrames = 0;
+        int lanternFrames = 0;
         double velocityX = 0.0;
         double velocityY = 0.0;
         bool facingRight = true;
@@ -200,11 +255,46 @@ private:
     double cameraSmoothX = 0.0;
     double cameraSmoothY = 0.0;
     double previousPlayerY = 0.0;
-    int worldWidth = 3600;
-    int worldHeight = 1150;
+    int worldWidth = 6200;
+    int worldHeight = 1800;
 
     // ---------------- Game state ----------------
     GameState gameState = START_SCREEN;
+    DifficultySetting currentDifficulty = DIFF_LITTLE_BOY;
+    GameMode currentMode = MODE_SURVIVAL;
+    int selectedCharacterIndex = 0;
+    int highScore = 0;
+    struct SaveSlot
+    {
+        bool occupied = false;
+        int checkpointLevel = 1;
+        int score = 0;
+        int totalRunFrames = 0;
+        int characterIndex = 0;
+        int difficulty = 0;
+        int mode = 0;
+    };
+
+    SaveSlot saveSlots[4];
+    int activeSaveSlot = 0;
+    QVector<int> revealedSnakeIndices;
+    QVector<int> consumedShelterIndices;
+    QVector<int> brokenPlatformIndices;
+    QRect menuSlotRects[4];
+    QRect menuHelpRect;
+    QRect menuForgetRect;
+    bool showHelpOverlay = false;
+    QRect levelCharPrevRect, levelCharNextRect;
+
+    bool endlessActive = false;
+    int openDropdown = 0; // 0=none, 1=character, 2=difficulty, 3=mode
+    QRect menuCharPrevRect, menuCharNextRect, menuCharDropRect;
+    QRect menuDiffPrevRect, menuDiffNextRect, menuDiffDropRect;
+    QRect menuModeRect, menuDeployRect;
+    QVector<QRect> dropdownItemRects;
+    QRect victoryEndlessRect, victoryMenuRect;
+    QVector<TerrainFeature> cachedTerrain;
+    QVector<RobotLaser> enemyProjectiles;
     Player player;
     RobotPet robot;
     QVector<RobotLaser> robotLasers;
@@ -229,6 +319,10 @@ private:
 
     int score = 0;
     int survivalFrames = 0;
+    int levelFrames = 0;
+    int totalRunFrames = 0;
+    bool newHighScoreNotified = false;
+    int newHighScoreBannerFrames = 0;
     int currentLevel = 1;
     int difficultyLevel = 1;
     int levelBannerFrames = 0;
@@ -263,6 +357,14 @@ private:
     QAudioOutput *airlockOutput = nullptr;
     QMediaPlayer *laserPlayer = nullptr;
     QAudioOutput *laserOutput = nullptr;
+    QMediaPlayer *springPlayer = nullptr;
+    QAudioOutput *springOutput = nullptr;
+    QMediaPlayer *crackPlayer = nullptr;
+    QAudioOutput *crackOutput = nullptr;
+    QMediaPlayer *snakePlayer = nullptr;
+    QAudioOutput *snakeOutput = nullptr;
+    QMediaPlayer *powerupPlayer = nullptr;
+    QAudioOutput *powerupOutput = nullptr;
 
     void initializeAudio();
     void playEffect(QMediaPlayer *player);
@@ -282,6 +384,18 @@ private:
     void checkLevelExit();
     QRect shelterExitRect() const;
     void updateLayoutForWindowSize();
+    void generateLevelTerrain(int level);
+    QVector<CharacterProfile> characterProfiles() const;
+    QString difficultyName(DifficultySetting diff) const;
+    double difficultyMultiplier() const;
+    QString modeName(GameMode mode) const;
+    void loadSaveData();
+    void saveHighScore();
+    void saveCheckpoint(int level);
+    void loadFromSlot(int slot);
+    void clearSlot(int slot);
+    void drawVictoryScreen();
+    void drawLevelClearedScreen();
 
     void updateGame();
     void updatePlayer();
